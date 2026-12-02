@@ -3,7 +3,7 @@ import json
 
 import adopt_net0 as adopt
 from dac_offshore.create_input_data import InputDataCreator
-from dac_offshore.global_vars import CO2_PRICE
+from dac_offshore.global_vars import CO2_PRICE, THREADS
 
 def load_baseline_emissions(test):
     baseline_emissions_path = Path(__file__).resolve().parent / 'emission_data' / f"baseline_emissions_test_{str(test)}.json"
@@ -43,6 +43,7 @@ class ModelApi:
         self.input_data_path = Path(__file__).resolve().parent / 'input_data' / (str(self.model_year) + "_" + str(self.climate_year) + "_" + str(self.scenario))
 
         # model settings
+        self.threads = THREADS  # gurobi threads, None: as in ConfigModel.json
         self.new_technologies_stage = None
         self.demand_factor = 1
         self.simplify_networks = 1
@@ -72,6 +73,9 @@ class ModelApi:
         self.model.data.model_config["reporting"]["save_path"]["value"] = run_save_path
 
     def construct_model(self):
+        # before the solver is defined (_define_solver_settings)
+        if self.threads is not None:
+            self.model.data.model_config["solveroptions"]["threads"]["value"] = self.threads
         self.model.construct_model()
         self.model.construct_balances()
         self.model._define_solver_settings()
