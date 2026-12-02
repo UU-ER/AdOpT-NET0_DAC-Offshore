@@ -21,6 +21,7 @@ GAS_PRICE = 72
 NEGATIVE_EMMISSIONS_MT = [2, 4, 6, 8]
 RUN_ID = 1
 TEST=False
+THREADS = 8  # gurobi threads of all solves, overwrites ConfigModel.json (None: keep)
 
 # Results folders, selected with --run_on
 SAVE_PATHS = {

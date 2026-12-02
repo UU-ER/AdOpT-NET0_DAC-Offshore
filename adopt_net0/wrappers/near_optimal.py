@@ -1,0 +1,426 @@
+"""
+Wrapper to explore the near-optimal space of an AdOpT model with pyoNearOpt
+(https://github.com/evrenmturan/near_optimal_tools).
+
+The explorer is used on a model that is already solved to optimality (e.g. with
+:func:`~adopt_net0.modelhub.ModelHub._optimize_north_sea_dac`), so that all
+constraints of that run (e.g. emission limits) stay active. It then
+
+- adds a block ``near_optimal`` to the model with the exploration variables
+  y_i (linear aggregates of the model, see
+  :mod:`~adopt_net0.wrappers.exploration_variables`) and the near-optimal constraint
+  var_npv <= f* + epsilon * abs(f*), where f* is the optimal var_npv,
+- computes the range [lo_i, hi_i] of each exploration variable in the near-optimal
+  region (2n solves), and scales the variables to z_i = (y_i - lo_i) / (hi_i - lo_i),
+  so that the near-optimal region lies in the unit box and tolerances are fractions
+  of the range of each variable,
+- provides the callables of pyoNearOpt: :meth:`support_function` (probabilistic,
+  heuristic, batch and HSJ methods) and :meth:`find_nearest_point` (ORACLE).
+
+The model is solved with its own gurobi_persistent instance, so that changing the
+objective or the trial point does not rebuild the model. Results are not written
+with ModelHub.write_results, only the exploration variables of every solve are
+recorded and can be saved with :meth:`save`.
+
+The near-optimal region must be convex, i.e. the model must be an LP (no integer
+variables or disjunctions), which is checked when the explorer is created.
+"""
+
+import json
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyomo.environ as pyo
+from pyomo.gdp import Disjunct
+
+from ..utilities import get_gurobi_parameters
+
+log = logging.getLogger(__name__)
+
+
+class NearOptimalExplorer:
+    """
+    Explores the near-optimal space of a solved AdOpT model with pyoNearOpt
+
+    :param model_hub: ModelHub, constructed and solved to optimality
+    :param dict exploration_variables: name -> exploration variable, as
+        :class:`~adopt_net0.wrappers.exploration_variables.Term` (or any function
+        model_hub -> linear pyomo expression)
+    :param float epsilon: allowed relative cost increase (e.g. 0.05)
+    :param float cost_optimum: optimal var_npv, default: value of var_npv in the model
+    :param dict solver_options: gurobi options overwriting the ones of the config
+    :param save_path: folder to save the records to after every solve, default: none
+    :param float fixed_tol: an exploration variable with a smaller range (unscaled,
+        or below 1e-6 relative) in the near-optimal region is considered fixed
+    :param bool tee: print the solver output
+    """
+
+    def __init__(
+        self,
+        model_hub,
+        exploration_variables: dict,
+        epsilon: float,
+        cost_optimum: float = None,
+        solver_options: dict = None,
+        save_path=None,
+        tee: bool = False,
+        fixed_tol: float = 1e-3,
+    ):
+        self.model_hub = model_hub
+        self.model = model_hub.model[model_hub.info_solving_algorithms["aggregation_model"]]
+        self.names = list(exploration_variables.keys())
+        self.n_explore = len(self.names)
+        self.epsilon = epsilon
+        self.save_path = Path(save_path) if save_path is not None else None
+        self.tee = tee
+        self.fixed_tol = fixed_tol
+
+        self._check_linear()
+
+        if cost_optimum is None:
+            cost_optimum = self.model.var_npv.value
+            if cost_optimum is None:
+                raise ValueError("Model is not solved, solve it first or pass cost_optimum")
+        self.cost_optimum = cost_optimum
+        self.cost_limit = cost_optimum + epsilon * abs(cost_optimum)
+
+        # exploration variables at the optimum
+        self.expressions = [term(model_hub) for term in exploration_variables.values()]
+        for name, term in exploration_variables.items():
+            log.info(f"Exploration variable {name}: {term}")
+        self.y_optimum = np.array([pyo.value(expr) for expr in self.expressions], dtype=float)
+
+        # scaling, set by compute_bounds or set_bounds
+        self.lo = None
+        self.hi = None
+
+        # exploration variables of all solves, starting with the optimum
+        self.records = [self.y_optimum]
+
+        # objectives of the model are replaced by the ones of the explorer
+        self._deactivated_objectives = list(
+            self.model.component_data_objects(pyo.Objective, active=True)
+        )
+        for objective in self._deactivated_objectives:
+            objective.deactivate()
+
+        self._build_block()
+        self._define_solver(solver_options)
+
+    # ------------------------------------------------------------------ setup
+    def _check_linear(self):
+        """The near-optimal region is only convex if the model is an LP"""
+        integer_vars = [
+            var.name
+            for var in self.model.component_data_objects(pyo.Var, active=True)
+            if not var.fixed and (var.is_integer() or var.is_binary())
+        ]
+        disjuncts = [
+            dis.name
+            for dis in self.model.component_data_objects(Disjunct, active=True)
+        ]
+        if integer_vars or disjuncts:
+            raise ValueError(
+                "The near-optimal region is only convex for an LP, but the model has "
+                f"{len(integer_vars)} integer variables (e.g. {integer_vars[:3]}) and "
+                f"{len(disjuncts)} disjuncts (e.g. {disjuncts[:3]})"
+            )
+
+    def _build_block(self):
+        model = self.model
+        if model.find_component("near_optimal"):
+            model.del_component(model.near_optimal)
+        b = model.near_optimal = pyo.Block()
+        b.set_explore = pyo.RangeSet(0, self.n_explore - 1)
+
+        # exploration variables (unscaled)
+        b.var_y = pyo.Var(b.set_explore)
+
+        def init_y(const, i):
+            return b.var_y[i] == self.expressions[i]
+
+        b.const_y = pyo.Constraint(b.set_explore, rule=init_y)
+
+        # near-optimal constraint
+        b.const_cost = pyo.Constraint(expr=model.var_npv <= self.cost_limit)
+
+        # nearest point problem: min t, -t <= delta_i <= t,
+        # delta_i = trial_i - z_i (constraints defined once the scaling is known)
+        b.var_t = pyo.Var(within=pyo.NonNegativeReals)
+        b.var_delta = pyo.Var(b.set_explore)
+        b.const_t_pos = pyo.Constraint(
+            b.set_explore, rule=lambda const, i: b.var_delta[i] <= b.var_t
+        )
+        b.const_t_neg = pyo.Constraint(
+            b.set_explore, rule=lambda const, i: -b.var_delta[i] <= b.var_t
+        )
+        b.objective = pyo.Objective(expr=model.var_npv)
+
+        self.block = b
+        self._load_vars = (
+            [b.var_y[i] for i in b.set_explore]
+            + [b.var_delta[i] for i in b.set_explore]
+            + [b.var_t]
+        )
+
+    def _define_solver(self, solver_options):
+        solveroptions = json.loads(
+            json.dumps(self.model_hub.data.model_config["solveroptions"], default=str)
+        )
+        solveroptions["solver"]["value"] = "gurobi_persistent"
+        self.solver = get_gurobi_parameters(solveroptions)
+        # a basic solution gives exact vertices and duals (cuts of ORACLE)
+        self.solver.options["Crossover"] = -1
+        for option, value in (solver_options or {}).items():
+            self.solver.options[option] = value
+
+        log_msg = "Near-optimal exploration: passing model to gurobi_persistent"
+        print(log_msg)
+        log.info(log_msg)
+        self.solver.set_instance(self.model)
+
+    def restore(self):
+        """Removes the explorer from the model and reactivates the model objectives"""
+        self.model.del_component(self.model.near_optimal)
+        for objective in self._deactivated_objectives:
+            objective.activate()
+
+    # ---------------------------------------------------------------- scaling
+    def set_bounds(self, lo, hi):
+        """
+        Sets the range of the exploration variables, used to scale them to [0, 1]
+
+        :param lo: lower bounds (unscaled)
+        :param hi: upper bounds (unscaled)
+        """
+        self.lo = np.asarray(lo, dtype=float)
+        self.hi = np.asarray(hi, dtype=float)
+        width = self.hi - self.lo
+        # a range within the solver tolerances is noise, scaling it to [0, 1] would
+        # make the exploration chase the noise
+        is_fixed = width <= np.maximum(self.fixed_tol, 1e-6 * np.abs(self.hi))
+        for name, w in zip(np.array(self.names)[is_fixed], width[is_fixed]):
+            log_msg = (f"{name} has the same value in the whole near-optimal region "
+                       f"(range {w}), it is not scaled")
+            log.warning(log_msg)
+        self.width = np.where(is_fixed, 1.0, width)
+        self._build_nearest_point_constraints()
+
+    def compute_bounds(self):
+        """
+        Computes the range of each exploration variable in the near-optimal region
+        (min and max of each variable) and sets the scaling
+
+        :return: lo, hi (unscaled)
+        """
+        b = self.block
+        lo = np.zeros(self.n_explore)
+        hi = np.zeros(self.n_explore)
+        for i, name in enumerate(self.names):
+            for sense, bounds in [(pyo.minimize, lo), (pyo.maximize, hi)]:
+                label = "min" if sense == pyo.minimize else "max"
+                y = self._solve(b.var_y[i], sense, kind=f"bound_{label}")
+                bounds[i] = y[i]
+                print(f"Near-optimal range: {label} {name} = {y[i]}")
+        self.set_bounds(lo, hi)
+        return lo, hi
+
+    def scale(self, y):
+        """Scaled exploration variables z = (y - lo) / (hi - lo)"""
+        return (np.asarray(y, dtype=float) - self.lo) / self.width
+
+    def unscale(self, z):
+        """Unscaled exploration variables y = lo + z * (hi - lo)"""
+        return self.lo + np.asarray(z, dtype=float) * self.width
+
+    def _build_nearest_point_constraints(self):
+        # delta_i + z_i == trial_i, written as delta_i + y_i / w_i - trial_i == lo_i / w_i.
+        # The trial point is a variable with lb = ub (mutable parameters and fixed
+        # variables are not updated in the constraints by the persistent solver), the
+        # dual of the constraint is then d t* / d trial_i
+        b = self.block
+        if b.find_component("const_nearest"):
+            for i in b.set_explore:
+                self.solver.remove_constraint(b.const_nearest[i])
+            b.del_component(b.const_nearest)
+        if not b.find_component("var_trial"):
+            b.var_trial = pyo.Var(b.set_explore, bounds=(0, 0))
+            for i in b.set_explore:
+                self.solver.add_var(b.var_trial[i])
+        b.const_nearest = pyo.Constraint(
+            b.set_explore,
+            rule=lambda const, i: b.var_delta[i]
+            + b.var_y[i] / float(self.width[i])
+            - b.var_trial[i]
+            == float(self.lo[i] / self.width[i]),
+        )
+        for i in b.set_explore:
+            self.solver.add_constraint(b.const_nearest[i])
+
+    def initial_approximation(self, md=None, solver=None, print_lv=1):
+        """
+        Initial approximation for pyoNearOpt: the box of the scaled bounds (the unit
+        box, [0, range] for fixed variables; exact if compute_bounds was used) and all
+        points found so far
+
+        :param md: big-M of the max-min problem of ORACLE (None: SOS1 constraints)
+        :param solver: pyomo solver used by pyoNearOpt (default: gurobi)
+        :param int print_lv: verbosity of pyoNearOpt
+        :return: pyoNearOpt approximation
+        """
+        from pyoNearOpt import approximation
+
+        self._check_scaled()
+        n = self.n_explore
+        points = [self.scale(y) for y in self.records]
+        upper = self.scale(self.hi)
+        X = np.unique(np.clip(np.array(points), 0.0, upper), axis=0)
+        return approximation(
+            A=np.vstack([np.eye(n), -np.eye(n)]),
+            b=np.hstack([upper, np.zeros(n)]),
+            X=X,
+            name_list=self.names,
+            Md=md,
+            print_lv=print_lv,
+            solver=solver if solver is not None else pyo.SolverFactory("gurobi"),
+        )
+
+    def _check_scaled(self):
+        if self.lo is None:
+            raise RuntimeError("Call compute_bounds or set_bounds first")
+
+    # -------------------------------------------------------------- callbacks
+    def support_function(self, direction):
+        """
+        Furthest near-optimal point in a direction (scaled space)
+
+        :param direction: np.ndarray of shape (n,)
+        :return: z, direction @ z
+        """
+        self._check_scaled()
+        b = self.block
+        direction = np.asarray(direction, dtype=float)
+        objective = sum(
+            float(direction[i] / self.width[i]) * b.var_y[i]
+            for i in b.set_explore
+            if direction[i] != 0
+        )
+        y = self._solve(objective, pyo.maximize, kind="support")
+        z = self.scale(y)
+        return z, float(direction @ z)
+
+    def batch_support_function(self, directions):
+        """Support function for a batch of directions (solved one after another)"""
+        results = [self.support_function(direction) for direction in directions]
+        return np.array([r[0] for r in results]), np.array([r[1] for r in results])
+
+    def find_nearest_point(self, trial_point):
+        """
+        Nearest near-optimal point (l-inf norm) to a trial point (scaled space) and
+        a plane separating the trial point from the near-optimal region
+
+        The distance t*(trial) is convex in the trial point and the dual mu of
+        delta + z = trial is a subgradient, so for all near-optimal z (t*(z) = 0):
+        mu @ z <= mu @ trial - t*
+
+        :param trial_point: np.ndarray of shape (n,)
+        :return: z_feas, dist, mu_cut, b_cut, output_flag
+        """
+        self._check_scaled()
+        b = self.block
+        trial_point = np.asarray(trial_point, dtype=float)
+        for i in b.set_explore:
+            b.var_trial[i].setlb(float(trial_point[i]))
+            b.var_trial[i].setub(float(trial_point[i]))
+            self.solver.update_var(b.var_trial[i])
+
+        y = self._solve(b.var_t, pyo.minimize, kind="nearest")
+        z_feas = self.scale(y)
+        dist = max(float(b.var_t.value), 0.0)
+        mu = np.array(
+            [self.solver.get_linear_constraint_attr(b.const_nearest[i], "Pi") for i in b.set_explore],
+            dtype=float,
+        )
+        # the sign convention of the duals is checked with mu @ (trial - z) = t*
+        # (holds for a subgradient of the l-inf norm at delta = trial - z)
+        separation = float(mu @ (trial_point - z_feas))
+        if dist > 1e-6:
+            if np.isclose(separation, -dist, rtol=1e-3, atol=1e-6):
+                mu = -mu
+                separation = -separation
+            if not np.isclose(separation, dist, rtol=1e-2, atol=1e-5):
+                log.warning(
+                    f"Dual of the nearest-point problem is not a subgradient: "
+                    f"mu @ (trial - z) = {separation}, t* = {dist}"
+                )
+        b_cut = float(mu @ trial_point - dist)
+        return z_feas, dist, mu, b_cut, 0
+
+    # ---------------------------------------------------------------- solving
+    def _solve(self, objective_expr, sense, kind):
+        """Solves the model with an objective and records the exploration variables"""
+        b = self.block
+        b.del_component(b.objective)
+        b.objective = pyo.Objective(expr=objective_expr, sense=sense)
+        self.solver.set_objective(b.objective)
+
+        start = time.time()
+        results = self.solver.solve(tee=self.tee, load_solutions=False)
+        solve_time = time.time() - start
+        termination = results.solver.termination_condition
+        if termination != pyo.TerminationCondition.optimal:
+            raise RuntimeError(
+                f"Near-optimal exploration ({kind}): solver terminated with {termination}"
+            )
+        self.solver.load_vars(self._load_vars)
+
+        y = np.array([b.var_y[i].value for i in b.set_explore], dtype=float)
+        self.records.append(y)
+        self._save()
+        log.info(f"Near-optimal exploration ({kind}) solved in {round(solve_time)} s")
+        return y
+
+    # ---------------------------------------------------------------- records
+    def records_to_dataframe(self):
+        """
+        :return: exploration variables (unscaled) of all solves, the first row is the
+            optimum
+        """
+        return pd.DataFrame(self.records, columns=self.names)
+
+    def save(self, save_path=None, approximation=None):
+        """
+        Saves the exploration variables of all solves (points.csv) and optionally a
+        pyoNearOpt approximation (approximation.npz)
+
+        :param save_path: folder, default: save_path of the explorer
+        :param approximation: pyoNearOpt approximation
+        """
+        save_path = Path(save_path) if save_path is not None else self.save_path
+        if save_path is None:
+            raise ValueError("No save path given")
+        save_path.mkdir(parents=True, exist_ok=True)
+        self.records_to_dataframe().to_csv(save_path / "points.csv", index_label="solve")
+        info = {
+            "names": self.names,
+            "epsilon": self.epsilon,
+            "lo": None if self.lo is None else self.lo.tolist(),
+            "hi": None if self.hi is None else self.hi.tolist(),
+        }
+        (save_path / "exploration_info.json").write_text(json.dumps(info, indent=2))
+        if approximation is not None:
+            np.savez(
+                save_path / "approximation.npz",
+                A=approximation.A,
+                b=approximation.b,
+                X=approximation.X,
+                names=np.array(self.names),
+            )
+
+    def _save(self):
+        # after every solve, so that long runs can be inspected and are not lost
+        if self.save_path is not None:
+            self.save()
