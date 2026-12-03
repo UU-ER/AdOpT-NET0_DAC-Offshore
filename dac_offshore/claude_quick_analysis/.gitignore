@@ -1,0 +1,4 @@
+# Generated data (regenerate from the run results with the scripts)
+**/data/
+*.log
+__pycache__/
