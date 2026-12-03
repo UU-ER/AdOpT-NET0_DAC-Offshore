@@ -1,6 +1,6 @@
 """
-Figures and tables for analysis_2040_emission_reduction_target.md. Run concat_summaries.py,
-extract_design_costs.py and extract_node_operation.py first (with the same QA_OUTPUT_DIR).
+Figures and tables for analysis_2040_emission_reduction_target.md. Run
+`python -m data_reading.extract <results> <QA_OUTPUT_DIR>` first.
 - Average capture cost per configuration and climate year
 - Capture cost by technology group (from the h5 design, cross-checked with the summary)
 - DAC electricity demand per tonne and cost of the additional electricity supply per MWh
