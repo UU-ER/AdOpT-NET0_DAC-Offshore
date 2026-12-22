@@ -429,40 +429,43 @@ class NearOptimalExplorer:
             b.var_trial[i].setub(float(trial_point[i]))
             self.solver.update_var(b.var_trial[i])
 
-        y = self._solve(b.var_t, pyo.minimize, kind="nearest")
-        dist = max(float(b.var_t.value), 0.0)
-        inner_dist = self._inner_distance(trial_point)
-        if inner_dist is not None and dist > inner_dist + 1e-6:
+        y, dist, mu = self._nearest_attempt("nearest")
+        inner_dist, inner_point = self._inner_distance(trial_point)
+        tol = 1e-6 + 1e-4 * (inner_dist or 0.0)
+        if inner_dist is not None and dist > inner_dist + tol:
             # the inner points are near-optimal, so the distance to the region cannot be
-            # larger: the solve is numerically wrong, re-solve with more robust settings
+            # larger: the solve is numerically wrong. Re-solve with more robust settings and
+            # keep the best attempt
             reported = dist
             for options in NEAREST_RETRY_OPTIONS:
                 previous = {name: self.solver.options.get(name) for name in options}
                 for name, value in options.items():
                     self.solver.options[name] = value
                 try:
-                    y = self._solve(b.var_t, pyo.minimize, kind=f"nearest retry {options}")
+                    attempt = self._nearest_attempt(f"nearest retry {options}")
                 finally:
                     for name, value in previous.items():
                         if value is None:
                             self.solver.options.pop(name, None)
                         else:
                             self.solver.options[name] = value
-                dist = max(float(b.var_t.value), 0.0)
-                if dist <= inner_dist + 1e-6:
+                if attempt[1] < dist:
+                    y, dist, mu = attempt
+                if dist <= inner_dist + tol:
                     break
-            self.nearest_retries.append((reported, inner_dist, dist))
+            fallback = dist > inner_dist + tol
+            if fallback:
+                # nearest point of the inner hull: a convex combination of near-optimal
+                # points, so a near-optimal point at distance inner_dist (the cut is
+                # still checked by validate_cuts)
+                y, dist = self.unscale(inner_point), inner_dist
+            self.nearest_retries.append((reported, inner_dist, dist, bool(fallback)))
             log_msg = (f"Nearest-point solve gave distance {reported}, more than the distance "
-                       f"{inner_dist} to the inner approximation; after retry: {dist}")
+                       f"{inner_dist} to the inner approximation; used {dist}"
+                       + (" (nearest inner point)" if fallback else " (re-solve)"))
             log.warning(log_msg)
             print(log_msg)
-            if dist > inner_dist + 1e-6:
-                raise RuntimeError(log_msg)
         z_feas = self.scale(y)
-        mu = np.array(
-            [self.solver.get_linear_constraint_attr(b.const_nearest[i], "Pi") for i in b.set_explore],
-            dtype=float,
-        )
         # the sign convention of the duals is checked with mu @ (trial - z) = t*
         # (holds for a subgradient of the l-inf norm at delta = trial - z)
         separation = float(mu @ (trial_point - z_feas))
@@ -493,7 +496,7 @@ class NearOptimalExplorer:
     def _inner_distance(self, trial_point):
         """l-inf distance of a trial point (scaled) to the convex hull of the inner points"""
         if self.approximation is None or len(self.approximation.X) == 0:
-            return None
+            return None, None
         from scipy.optimize import linprog
 
         X = np.asarray(self.approximation.X, dtype=float)
@@ -506,7 +509,20 @@ class NearOptimalExplorer:
         A_eq = np.hstack([np.ones((1, k)), np.zeros((1, 1))])
         res = linprog(c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=[1.0],
                       bounds=[(0, None)] * (k + 1), method="highs")
-        return float(res.fun) if res.status == 0 else None
+        if res.status != 0:
+            return None, None
+        return float(res.fun), res.x[:k] @ X
+
+    def _nearest_attempt(self, kind):
+        """Nearest-point solve: exploration variables, distance and duals"""
+        b = self.block
+        y = self._solve(b.var_t, pyo.minimize, kind=kind)
+        dist = max(float(b.var_t.value), 0.0)
+        mu = np.array(
+            [self.solver.get_linear_constraint_attr(b.const_nearest[i], "Pi") for i in b.set_explore],
+            dtype=float,
+        )
+        return y, dist, mu
 
     # ---------------------------------------------------------------- solving
     def _solve(self, objective_expr, sense, kind, record=True, load_all=False):

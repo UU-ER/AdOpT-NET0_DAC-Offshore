@@ -159,3 +159,12 @@ Report: [near_optimal_repricing_report.md](near_optimal_repricing_report.md). Br
 - **Evidence:** E3 rows of the preliminary E7 evaluation.
 - **Consequence:** Add the cost-optimal design at every reported target as an inner point (now: direction "C_min" in the per-target checks). Report UB − LB for every slice; do not quote δ as the accuracy of a slice.
 - **Confidence:** high.
+
+### L18: Re-solving with NumericFocus can make the nearest-point solve worse; fall back to the inner hull
+- **When / where:** 2026-12-22, E0, `explore_main5`, iteration 8
+- **Category:** numerics / mistake (mine)
+- **What happened:** The check of L15 fired on a difference of 2e-6 (0.2189140 vs. 0.2189119, noise) and raised, because the re-solve with NumericFocus 3 returned 0.3596, far worse. In another iteration the re-solve helped (0.4335 → 0.3272 against an inner-hull distance of 0.3658).
+- **Learning:** Re-solving is not monotone. Keep the best attempt, use a relative tolerance (1e-4), and as a last resort use the nearest point of the inner hull (a convex combination of near-optimal points, hence near-optimal, at a provably correct distance). With `validate_cuts` the cut stays valid in every case.
+- **Evidence:** log of `explore_main5`.
+- **Consequence:** `find_nearest_point` no longer raises; `nearest_retries` records (reported, inner, used, fallback). A cut that no longer separates the trial point only slows ORACLE down.
+- **Confidence:** high.

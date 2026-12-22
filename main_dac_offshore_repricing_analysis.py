@@ -317,7 +317,13 @@ def main():
     out["E8"] = [compare(exploration, q_min, truth, pi=pi, experiment="E8") for pi in (1.5, 2.0, 0.5, 0.25)]
     out["E9"] = [compare(exploration, q_min, truth, kappa=k, experiment="E9") for k in (0.9, 0.8, 0.7, 0.6, 0.5, 0.4)]
     out["E10"] = [compare(exploration, q_min, truth, xi=1.3, pi=1.5, experiment="E10")]
+    out["xi_low"] = ([compare(exploration, q_min, truth, xi=xi, experiment="xi_low") for xi in (0.2, 0.3)]
+                     + [compare(exploration, q_min, truth, kappa=0.2, experiment="xi_low")]
+                     + [compare(exploration, q_mid, truth, xi=xi, experiment="xi_mid") for xi in (0.6, 1.05)])
     out["E11"] = e11_break_even(exploration, truth, q_min, a_off)
+    bisect = run_root / "bisect.json"
+    if bisect.exists():
+        out["E11"]["truth"]["xi_first_bisection"] = json.loads(bisect.read_text())[-1]["interval"]
 
     small_file = run_root / f"exploration_{args.small_label}.txt"
     if small_file.exists():
@@ -325,11 +331,18 @@ def main():
         out["E7_epsilon"] = small.cap.epsilon
         out["E7_rule1"] = e4_rule1(small)
         out["E7"] = [compare(small, q, truth, xi=xi, experiment="E7") for q in (q_min, q_max)
-                     for xi in (0.4, 0.6, 0.8, 1.2, 1.4, 1.6, 2.0)]
+                     for xi in (0.2, 0.3, 0.4, 0.6, 0.8, 1.2, 1.4, 1.6, 2.0)]
         out["E7_pi_kappa"] = ([compare(small, q_min, truth, pi=pi, experiment="E7") for pi in (1.5, 2.0, 0.5, 0.25)]
                               + [compare(small, q_min, truth, kappa=k, experiment="E7") for k in (0.9, 0.8, 0.7, 0.6, 0.5, 0.4)])
         out["E7_xi_table"] = plot_xi(small, truth, [("Q_min", q_min), ("Q_max", q_max)], FIGS / "e7_offshore_vs_xi_small_eps.png",
                                      f"E7: ε = {small.cap.epsilon:.3f} (one fifth): re-priced offshore capacity vs. direct runs")
+    geq_file = run_root / "exploration_eps_small_geq.txt"
+    if geq_file.exists():
+        # first E7 run: rule 1 checked with Q(d) >= q (counterexample, learnings L16)
+        geq = rp.Exploration.load(Path(geq_file.read_text().strip()))
+        out["E7_geq_rule1"] = e4_rule1(geq)
+        out["E7_geq"] = [compare(geq, q_min, truth, xi=xi, experiment="E7 (Q>=q check)") for xi in (0.2, 0.3)]
+        out["E7_geq_slices"] = [compare(geq, q, truth, experiment="E3 on E7 (Q>=q)") for q in (q_min, q_mid, q_max)]
     tol2_file = run_root / "exploration_tol002.txt"
     if tol2_file.exists():
         fine = rp.Exploration.load(Path(tol2_file.read_text().strip()))
@@ -337,7 +350,7 @@ def main():
         out["E9_tol002"] = [compare(fine, q_min, truth, kappa=k, experiment="E9 tol 0.02") for k in (0.9, 0.8, 0.7, 0.6, 0.5, 0.4)]
 
     # E12: all comparisons with a truth
-    rows = [r for key in ("E3", "E5", "E6", "xi_scan", "E7", "E7_pi_kappa", "E8", "E9", "E10", "E8_tol002", "E9_tol002")
+    rows = [r for key in ("E3", "E5", "E6", "xi_scan", "xi_low", "E7", "E7_pi_kappa", "E8", "E9", "E10", "E8_tol002", "E9_tol002")
             for r in out.get(key, []) if r.get("truth") is not None]
     out["E12"] = {
         "n": len(rows),
@@ -364,7 +377,8 @@ def main():
 
     (run_root / "analysis.json").write_text(json.dumps(out, indent=1, default=_json))
     print(json.dumps({k: out[k] for k in ("tolerance", "epsilon", "n_points", "n_cuts", "delta_cost")}, default=_json))
-    for key in ("E3", "E5", "E6", "xi_scan", "E7", "E7_pi_kappa", "E8", "E9", "E10", "E8_tol002", "E9_tol002"):
+    for key in ("E3", "E5", "E6", "xi_scan", "xi_low", "E7", "E7_pi_kappa", "E7_geq", "E7_geq_slices", "E8", "E9", "E10",
+                "E8_tol002", "E9_tol002"):
         for r in out.get(key, []):
             print(f"{key:8s} q={r['q'] / 1e6:.3f} xi={r['xi']} pi={r['pi']} k={r['kappa']} "
                   f"LB={r['LB'] / 1e6:.2f} UB={r['UB'] / 1e6:.2f} truth={(r['truth'] or 0) / 1e6:.2f} d={r['delta'] / 1e6:.2f} "
