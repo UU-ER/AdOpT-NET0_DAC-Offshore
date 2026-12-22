@@ -103,7 +103,8 @@ class NearOptimalExplorer:
         # pyoNearOpt approximation (set before ORACLE): its inner points bound the distance
         # of a trial point to the region, which checks the nearest-point solves
         self.approximation = None
-        self.nearest_retries = []  # (reported distance, inner-hull distance, distance after retry)
+        self.nearest_retries = []  # (reported distance, inner-hull distance, distance used, fallback)
+        self.separation_fallbacks = []  # separation of the cuts in the direction trial - z
         self.cut_corrections = []  # (iteration of find_nearest_point, correction of b, scaled)
         if cost_variable is not None and cost_variable not in self.names:
             raise ValueError(f"Cost variable {cost_variable} is not an exploration variable")
@@ -430,6 +431,7 @@ class NearOptimalExplorer:
             self.solver.update_var(b.var_trial[i])
 
         y, dist, mu = self._nearest_attempt("nearest")
+        fallback = False
         inner_dist, inner_point = self._inner_distance(trial_point)
         tol = 1e-6 + 1e-4 * (inner_dist or 0.0)
         if inner_dist is not None and dist > inner_dist + tol:
@@ -491,6 +493,24 @@ class NearOptimalExplorer:
                 log.warning(log_msg)
                 print(log_msg)
                 b_cut = support
+            if mu @ trial_point <= b_cut + 1e-9 * max(1.0, abs(b_cut)):
+                # the (corrected) cut does not separate the trial point: cut in the direction
+                # from the best known region point to the trial point instead, and add its
+                # support point to the inner approximation
+                direction = trial_point - z_feas
+                z_support, support = self.support_function(direction)
+                self.separation_fallbacks.append(float(direction @ trial_point - support))
+                if direction @ trial_point > support + 1e-9 * max(1.0, abs(support)):
+                    mu, b_cut = direction, support
+                if self.approximation is not None:
+                    self.approximation.add_point(z_support)
+                if fallback:
+                    # a new near-optimal point, so that ORACLE does not see the same point again
+                    z_feas = z_support
+                log_msg = (f"Dual cut does not separate the trial point, cut in the direction "
+                           f"trial - z instead (separation {self.separation_fallbacks[-1]:.3e})")
+                log.warning(log_msg)
+                print(log_msg)
         return z_feas, dist, mu, b_cut, 0
 
     def _inner_distance(self, trial_point):
@@ -588,6 +608,7 @@ class NearOptimalExplorer:
             "cost_optimum": float(self.cost_optimum),
             "cut_corrections": self.cut_corrections,
             "nearest_retries": self.nearest_retries,
+            "separation_fallbacks": self.separation_fallbacks,
             "cost_limit": (float(self.cost_limit) if self.cost_limit_function is None
                            else str(self.cost_limit)),
             **self.info,
