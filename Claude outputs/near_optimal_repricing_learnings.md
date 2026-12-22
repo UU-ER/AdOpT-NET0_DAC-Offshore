@@ -5,6 +5,42 @@ Report: [near_optimal_repricing_report.md](near_optimal_repricing_report.md). Br
 
 ---
 
+## Top 10 learnings
+
+1. [L13](#l13-oracle-crashed-after-2-iterations-barrier-without-crossover-gives-inexact-cuts), [L14](#l14-crossover-does-not-fix-it-dual-cuts-on-the-unscaled-model-can-be-invalid-by-01-scaled): ORACLE's dual cuts on the unscaled AdOpT model are invalid in > 90 % of iterations, with or without crossover; validate each cut with a support solve.
+2. [L15](#l15-the-nearest-point-lp-itself-can-return-a-wrong-optimum-check-it-against-the-inner-hull), [L18](#l18-re-solving-with-numericfocus-can-make-the-nearest-point-solve-worse-fall-back-to-the-inner-hull), [L19](#l19-oracle-stalls-when-the-nearest-point-solve-is-wrong-at-one-vertex-cut-in-the-direction-trial--z-instead), [L24](#l24-oracle-stops-when-the-nearest-point-repeats-in-large-regions-this-happens-before-tol-is-reached): even the nearest-point optimum can be wrong; check it against the inner hull, and expect stalls in wide regions.
+3. [L10](#l10-most-offshore--least-onshore-d_offmax-is-far-more-expensive-than-the-offshore-only-design): "most offshore" ≠ "least onshore": d_offmax (idle platforms) costs +0.95·ΔC* at Q_min, so ε from d_offmax becomes 1.43.
+4. [L16](#l16-rule-1-with-a-rising-cap-must-be-checked-at-qd--q-not-qd--q-counterexample): with a rising cap, check rule 1 at Q(d) = Q; the Q(d) ≥ Q check gave a counterexample.
+5. [L20](#l20-re-pricing-accuracy-depends-on-the-cheapest-extreme-designs-being-inner-points-not-just-on-tol), [L23](#l23-with-the-cheapest-extreme-designs-as-inner-points-e7-re-pricing-is-exact-wherever-the-rules-say-so): "exact" is about the region; re-pricing is accurate only if the cheapest extreme designs are inner points (then UB − direct ≤ 0.2 M€/yr wherever the rules say exact).
+6. [L11](#l11-with-a-rising-cap-over-a-wide-q-range-tol--range-dwarfs-the-siting-cost-differences): tol × range(NPV) (123–540 M€/yr) dwarfs the siting gaps (34 M€/yr); the spec's tolerance check fails by 14–63×.
+7. [L17](#l17-slices-qd--q-of-the-approximations-lose-oracles-error-bound-most-at-the-ends-of-the-q-range): slices Q(d) ≥ q lose ORACLE's error bound; report UB − LB per slice.
+8. [L12](#l12-for-cost-decreases-the-feasible-max-k-design-is-build-everything-at-its-size-limit-and-leave-it-idle): for cost decreases, the max-K design is "everything at size_max, idle"; rule 1 is unattainable, rule 3 is what works.
+9. [L21](#l21-the-small-model-shows-no-dac-oversizing-down-to-κ--04-and-no-pipeline-sensitivity): the small model (1 typical day) has no oversizing for κ ≥ 0.4 (κ* ≈ 0.3) and no pipeline sensitivity at Q_min.
+10. [L1](#l1-var_npv-is-one-year-of-annualised-cost-no-discounting-on-top), [L3](#l3-dac-and-co₂-pipeline-costs-are-purely-linear-in-size): `var_npv` is an annual cost; DAC and pipeline costs are linear; a_on = a_off = 841.17 €/yr per t/yr; cost groups close to 1e-6 €.
+
+## Open questions
+
+- Do the dual cuts become valid if the explorer solves the **scaled** model (the hub's `scale_model` copy) or with rescaled cost variables? Test: rerun E7 with the explorer on the scaled model and count `cut_corrections` > 0.
+- Can the ε = 1.43 region be explored to tol 0.05 at all? The stalled vertex is probably inside the region. Test: fix the exploration variables to the trial point and solve a feasibility LP with NumericFocus 3 / on the scaled model.
+- κ* and the pipeline-reuse question with more typical days and onshore DAC far from storage (full node set): direct κ sweep with ≥ 10 typical days.
+- Does a cost-axis weight (spec §14) or a per-target exploration give a usable δ for siting at low targets? Compare δ and ORACLE iterations on the small model.
+- ξ_sat is not resolved by any approximation (few points at large S_off). Is it needed for the paper, or is "offshore never oversized above ξ ≈ 0.3" enough?
+
+## Checklist for the full-model runs
+
+- [ ] Commit `dac_offshore/runs.py`, `dac_offshore/typical_days.py` (untracked, L6).
+- [ ] Run the explorer with `--validate_cuts` (default) and check `cut_corrections`, `nearest_retries`, `separation_fallbacks`, `repeated_points` in `exploration_info.json` after the run.
+- [ ] First test, on one climate year and few typical days, whether the scaled model gives valid duals (open question 1). If not, budget ~2–3 solves per ORACLE iteration.
+- [ ] Choose ε from C_on (≈ 1.5 × (C_on − C*)/ΔC*), **not** from d_offmax at low targets. Answer ξ < 1 by rule 3 and direct runs where flagged conservative.
+- [ ] Use a narrower Q range (or one exploration per target) so that tol × range(NPV) ≤ ¼ (C_on − C*) at the lowest target; otherwise report results only with their UB − LB.
+- [ ] Keep the rule-1 checks at Q(d) = Q with the cheapest extreme designs (now automatic, 17 solves per target).
+- [ ] Use the same typical days, the same penalties and `var_npv` for all references (automatic when the references are solved in the script); the penalty is < 1 % of δ.
+- [ ] Expect per exploration: 16 reference solves + 12 bounds + 51 rule-1 solves + 2–3 solves × 100–200 ORACLE iterations, i.e. several hundred full-model solves per climate year.
+- [ ] Repeat on the full model at one climate year: E3 (parity slices), E5 (ξ 1.2, 1.4 at Q_min), E7-type check (ξ 0.6 at Q_min with direct runs), E9 κ sweep (direct, ≥ 10 typical days).
+- [ ] For the paper: report break-evens from the inner lower edge with direct-run checks; do not present [inner, outer] as an interval for break-evens (E11).
+
+---
+
 ## Entries
 
 ### L1: `var_npv` is one year of annualised cost, no discounting on top
@@ -168,3 +204,57 @@ Report: [near_optimal_repricing_report.md](near_optimal_repricing_report.md). Br
 - **Evidence:** log of `explore_main5`.
 - **Consequence:** `find_nearest_point` no longer raises; `nearest_retries` records (reported, inner, used, fallback). A cut that no longer separates the trial point only slows ORACLE down.
 - **Confidence:** high.
+
+### L19: ORACLE stalls when the nearest-point solve is wrong at one vertex; cut in the direction trial − z instead
+- **When / where:** 2026-12-22, E0, `explore_main6` (ε = 1.43)
+- **Category:** numerics / method
+- **What happened:** At one outer vertex the nearest-point LP returned 0.111, 0.139, 0.144 and 0.144 in four iterations (provable bound 0.109). The fallback returned the same inner point each time and the validated dual cut no longer separated the vertex, so ORACLE stopped ("same feasible point as the previous iteration") after 26 iterations at distance 0.114, not converged.
+- **Learning:** Validating cuts keeps them correct but not useful: with a bad dual direction, the supporting hyperplane may not separate. Any direction d with d·trial > max_region d·z gives a valid separating cut; d = trial − z (z the best known region point) separates whenever the trial point is outside the region and its support point adds a new inner point.
+- **Evidence:** log of `explore_main6`, lines "find_nearest_point returned the same feasible point ... stopping".
+- **Consequence:** `find_nearest_point` now falls back to the direction trial − z when the dual cut does not separate (`separation_fallbacks` in `exploration_info.json`). Restarted as `explore_main7` / `explore_small7`.
+- **Confidence:** medium (the fix is sound; whether it removes all stalls is shown by the v7 runs).
+
+### L20: Re-pricing accuracy depends on the cheapest extreme designs being inner points, not just on tol
+- **When / where:** 2026-12-22, E5/E7/E11 on the v7 explorations (`analysis_v7.json`)
+- **Category:** method
+- **What happened:** All 67 comparisons passed the task criteria (truth in [LB − δ, UB + δ], UB ≥ truth − δ), but with ε = 0.286 at Q_max and ξ ≥ 1.2 the UB was 148–620 M€/yr above the truth (> δ = 133–174 M€/yr), while rule 1 held and LB was tight (truth − LB = 4–49 M€/yr). From the inner approximation, ξ_first at Q_min came out as 771 and ξ_max(0.2 / 0.4 / 0.8 Mt) as 5.7 / 3.4 / 1.6; from the outer approximation 1.0999 and 1.0999 / 1.0990 / 0.747, close to the truth (1.0984–1.0992 by bisection; 1.0989 / 1.0987 / 0.736 from direct runs with S_off fixed).
+- **Learning:** Rule 1 guarantees that the winner is *in the region*, not that the inner approximation contains it. The rule-1 check recorded *a* design with S_off = 0 (any cost), not d_on (the cheapest one). At slices (Q ≥ q) ORACLE's l∞ bound does not hold (L17), so a missing d_on shows up fully in UB. The outer approximation was the better estimator for break-evens here.
+- **Evidence:** `analysis_v7.json`, rows E7 at Q_max; E11.
+- **Consequence:** The rule-1 checks now also store the cheapest design at each extreme (lexicographic solve), i.e. d_on, d_offmax, the cheapest least-pipeline design, as inner points (v8 runs). For reporting: give both inner and outer estimates and the gap; prefer the slice gap UB − LB over δ as the accuracy.
+- **Confidence:** high for the observation; the effect of the fix is shown by v8.
+
+### L21: The small model shows no DAC oversizing down to κ = 0.4 and no pipeline sensitivity
+- **When / where:** 2026-12-22, E8/E9, ground truth
+- **Category:** model/code / implication
+- **What happened:** At Q_min the direct optimum is the same design (S_off = 0.439 Mt at NL_F + NL_D, no pipeline) for π ∈ {0.25 … 2} and κ ∈ {0.4 … 1}; curtailment ≈ 15 GWh/yr. Oversizing starts only below κ ≈ 0.32 (κ = 0.2: S_off = 0.79 Mt, Cu → 0; same for ξ = 0.2 since all DAC is offshore at Q_min). From the lower edge: extending offshore beyond 0.44 Mt costs 572 €/t/yr against a_off = 841 €/t/yr, i.e. it pays for ξ (or κ) < 1 − 572/841 = 0.32.
+- **Learning:** With one typical day and DAC at storage nodes, κ* lies below the tested range and pipeline costs do not matter at Q_min. E8/E9 therefore test only "nothing changes" cases plus κ = 0.2.
+- **Evidence:** `truth_main.json` (tags E8, E9, kappa_low, xi_low).
+- **Consequence:** κ* and the pipeline-reuse question need more typical days (curtailment) and targets where onshore DAC far from storage is used; on the full model run E9 with ≥ 10 typical days.
+- **Confidence:** high for the small model; low for any transfer to the full model.
+
+### L22: Ground-truth solves (barrier, no crossover, unscaled) carry ~3e-6 relative error
+- **When / where:** 2026-12-22, E3
+- **Category:** numerics
+- **What happened:** Minimum pure `var_npv` at Q_min (ground truth): 4578.9809 M€/yr; `var_npv` of the penalised reference run: 4578.9668 M€/yr, i.e. the "minimum" is 14 k€/yr above a feasible design.
+- **Learning:** The ground truth is accurate to ~1e-5 relative here, far below δ; but differences of a few 10 k€ between direct and re-priced costs are noise.
+- **Evidence:** `references.json` C_star vs. `truth_main.json` E3 at Q_min.
+- **Consequence:** None for the conclusions; for tighter checks use crossover in the ground truth.
+- **Confidence:** high.
+
+### L23: With the cheapest extreme designs as inner points, E7 re-pricing is exact wherever the rules say so
+- **When / where:** 2026-12-22, E7 on `explore_small8` (ε = 0.286, tol 0.05, converged 0.049)
+- **Category:** method
+- **What happened:** Compared to v7 (L20), UB − truth fell from up to 620 M€/yr to ≤ 0.2 M€/yr for all ξ ∈ {0.4 … 2.0} at Q_min and Q_max, and for all π and κ ≥ 0.4 at Q_min. The only inexact cases are ξ = 0.2 (UB − truth = 3.9 M€/yr) and ξ = 0.3 (0.0) at Q_min, both flagged "cap binding" (rule 3) and rule 1 fails there (region S_off,max at Q_min = 0.721 Mt < 1.2 Mt).
+- **Learning:** Rules 1 and 3 work as claimed once (a) rule 1 is checked at Q(d) = Q (L16) and (b) the cheapest extreme design is an inner point (L20). The flag "conservative" was right at ξ = 0.2 and harmless at ξ = 0.3.
+- **Evidence:** `analysis.json` (E7), `Claude outputs/near_optimal_repricing_figs/results_table.md`.
+- **Consequence:** Keep both fixes for the full model.
+- **Confidence:** high (small model).
+
+### L24: ORACLE stops when the nearest point repeats; in large regions this happens before tol is reached
+- **When / where:** 2026-12-22, E0, `explore_main7` (0.057) and `explore_main8` (0.112), ε = 1.43
+- **Category:** numerics / method
+- **What happened:** pyoNearOpt stops ("Issue with feasible point evaluation") when `find_nearest_point` returns the same point (within 1e-2) as in the previous iteration. With inexact nearest-point solves this happened in both ε = 1.43 runs before convergence, never in the ε = 0.286 runs.
+- **Learning:** The stop is a heuristic of pyoNearOpt, not a convergence criterion. Returning the support point of the (valid) cut instead keeps ORACLE going and adds a new near-optimal point.
+- **Evidence:** logs of `explore_main7/8`.
+- **Consequence:** `find_nearest_point` replaces a repeated point by the support point (`repeated_points` in `exploration_info.json`). A wide region (large ε) is numerically harder; another argument against ε chosen from d_offmax at low targets.
+- **Confidence:** medium. The v9 run (`explore_main9`) with this fix did not stop early but used all 400 iterations at 0.105: 381 nearest-point fallbacks, 189 replaced points, inner points stuck at 71. The stalled vertex is probably inside the region but cannot be certified on the unscaled model.

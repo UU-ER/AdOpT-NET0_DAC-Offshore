@@ -23,8 +23,9 @@ from dac_offshore import near_optimal_repricing as rp
 from dac_offshore.global_vars import SAVE_PATHS
 
 FIGS = Path("Claude outputs") / "near_optimal_repricing_figs"
-XI_GRID = np.round(np.arange(0.4, 2.0001, 0.02), 4)
-KAPPA_GRID = np.round(np.arange(0.3, 1.0001, 0.02), 4)
+XI_GRID = np.round(np.arange(0.2, 2.0001, 0.02), 4)
+BAND_MARGIN = 10e6  # EUR/yr: near-optimal band of the plots (about 2 % of dC* at Q_min)
+KAPPA_GRID = np.round(np.arange(0.2, 1.0001, 0.02), 4)
 
 BLUE, ORANGE, AQUA, RED = "#257de0", "#f47230", "#00b894", "#d63031"
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
@@ -77,6 +78,8 @@ def compare(exploration, q, truth, xi=1.0, pi=1.0, kappa=1.0, experiment=""):
     lo, _ = exploration.minimize_outer(e, q=q, ub=bound)
     hi, _ = exploration.minimize_outer(-e, q=q, ub=bound)
     row["S_off_range_outer"] = (lo, -hi if hi is not None else None)
+    if lo is None or hi is None:  # LP failed numerically: no range check
+        lo, hi = -np.inf, -np.inf
     lo_i, hi_i = rp.near_optimal_range(exploration, q, "S_off", xi=xi, pi=pi, kappa=kappa,
                                        margin=r["delta_cost"])
     row["S_off_range_inner"] = (lo_i, hi_i)
@@ -203,7 +206,8 @@ def plot_lower_edge(exploration, truth, q, path):
                 label="direct runs, S_off fixed", zorder=5)
     ax.set_xlabel("Offshore DAC capacity x (Mt CO₂/yr)")
     ax.set_ylabel("System cost at parity (bn €/yr)")
-    ax.set_title(f"Lower edge C₁(x) at Q_min = {q / 1e6:.3f} Mt/yr (small model)", loc="left", fontsize=10.5)
+    ax.set_title(f"Lower edge C₁(x) at Q_min = {q / 1e6:.3f} Mt/yr (small model, ε = {exploration.cap.epsilon:.3f})",
+                 loc="left", fontsize=10.5)
     ax.legend(loc="upper center", fontsize=8.5)
     fig.tight_layout()
     fig.savefig(path)
@@ -215,10 +219,11 @@ def plot_xi(exploration, truth, qs, path, title):
     fig, axs = plt.subplots(1, len(qs), figsize=(6.2 * len(qs), 4.4), squeeze=False)
     tables = {}
     for ax, (label, q) in zip(axs[0], qs):
-        df = rp.offshore_vs_markup(exploration, q, XI_GRID)
+        df = rp.offshore_vs_markup(exploration, q, XI_GRID, margin=BAND_MARGIN)
         tables[label] = df
-        ax.fill_between(df["xi"], df["S_off_range_lo"] / 1e6, df["S_off_range_hi"] / 1e6, color=REGION, lw=0,
-                        step="mid", label="near-optimal range (inner, within δ)")
+        ax.fill_between(df["xi"], df["S_off_range_lo"].astype(float) / 1e6, df["S_off_range_hi"].astype(float) / 1e6,
+                        color=REGION, lw=0,
+                        step="mid", label="designs within 10 M€/yr of the optimum (inner)")
         exact = df["exact_flag"].values
         y = df["S_off_inner"].values / 1e6
         ax.plot(df["xi"], np.where(exact, y, np.nan), color=BLUE, label="re-priced optimum, flagged exact")
@@ -242,7 +247,7 @@ def plot_xi(exploration, truth, qs, path, title):
 
 
 def plot_kappa(exploration, truth, q, path):
-    df, kappa_star, s_base = rp.dac_cost_scan(exploration, q, KAPPA_GRID)
+    df, kappa_star, s_base = rp.dac_cost_scan(exploration, q, KAPPA_GRID, margin=BAND_MARGIN)
     fig, axs = plt.subplots(1, 2, figsize=(12, 4.2))
     exact = df["exact_flag"].values
     for ax, col, lab in [(axs[0], "S_dac", "DAC capacity S_on + S_off (Mt/yr)"), (axs[1], "Cu", "Curtailment (TWh/yr)")]:
@@ -251,8 +256,9 @@ def plot_kappa(exploration, truth, q, path):
         ax.plot(df["kappa"], np.where(exact, y, np.nan), color=BLUE, label="re-priced, flagged exact")
         ax.plot(df["kappa"], np.where(~exact, y, np.nan), color=RED, ls=(0, (2, 2)), label="re-priced, flagged conservative")
         if col == "Cu":
-            ax.fill_between(df["kappa"], df["Cu_lo"] / scale, df["Cu_hi"] / scale, color=REGION, lw=0,
-                            label="range within δ (inner)")
+            ax.fill_between(df["kappa"], df["Cu_lo"].astype(float) / scale, df["Cu_hi"].astype(float) / scale,
+                            color=REGION, lw=0,
+                            label="range within 10 M€/yr (inner)")
         if not truth.empty:
             t = truth[np.isclose(truth["q"], q) & np.isclose(truth["xi"], 1) & np.isclose(truth["pi"], 1)
                       & truth["fix"].isna() & (truth["termination"] == "optimal")]
@@ -267,6 +273,25 @@ def plot_kappa(exploration, truth, q, path):
     fig.savefig(path)
     plt.close(fig)
     return df, kappa_star, s_base
+
+
+def write_table(out, path):
+    """Markdown table of all comparisons with a ground truth (M EUR/yr)"""
+    lines = ["| ID | Q (Mt/yr) | change | LB | UB | direct | UB − direct | δ | S_off re-priced / direct (kt) "
+             "| cap binding | rule 1 | flagged | pass |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for key in ("E3", "E5", "E6", "xi_scan", "xi_low", "E7", "E7_pi_kappa", "E7_geq", "E8", "E9", "E10"):
+        for r in out.get(key, []):
+            if r.get("truth") is None:
+                continue
+            change = ", ".join(f"{n} = {r[n]}" for n in ("xi", "pi", "kappa") if r[n] != 1) or "parity"
+            r1 = {True: "holds", False: "fails", None: "–"}[r["rule1"]]
+            lines.append(
+                f"| {key} | {r['q'] / 1e6:.3f} | {change} | {r['LB'] / 1e6:.1f} | {r['UB'] / 1e6:.1f} | "
+                f"{r['truth'] / 1e6:.1f} | {(r['UB'] - r['truth']) / 1e6:.1f} | {r['delta'] / 1e6:.0f} | "
+                f"{r['S_off_inner'] / 1e3:.0f} / {r['truth_S_off'] / 1e3:.0f} | {'yes' if r['cap_binding'] else 'no'} | "
+                f"{r1} | {'exact' if r['exact_flag'] else 'conservative'} | {'✓' if r['pass'] else '✗'} |")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _json(obj):
@@ -334,6 +359,10 @@ def main():
                      for xi in (0.2, 0.3, 0.4, 0.6, 0.8, 1.2, 1.4, 1.6, 2.0)]
         out["E7_pi_kappa"] = ([compare(small, q_min, truth, pi=pi, experiment="E7") for pi in (1.5, 2.0, 0.5, 0.25)]
                               + [compare(small, q_min, truth, kappa=k, experiment="E7") for k in (0.9, 0.8, 0.7, 0.6, 0.5, 0.4)])
+        out["E7_lower_edge"] = plot_lower_edge(small, truth, q_min, FIGS / "lower_edge_qmin_small_eps.png")
+        out["E7_E11"] = e11_break_even(small, truth, q_min, a_off)
+        out["E7_kappa_table"], out["E7_kappa_star_region"], _ = plot_kappa(
+            small, truth, q_min, FIGS / "dac_cost_scan_qmin_small_eps.png")
         out["E7_xi_table"] = plot_xi(small, truth, [("Q_min", q_min), ("Q_max", q_max)], FIGS / "e7_offshore_vs_xi_small_eps.png",
                                      f"E7: ε = {small.cap.epsilon:.3f} (one fifth): re-priced offshore capacity vs. direct runs")
     geq_file = run_root / "exploration_eps_small_geq.txt"
@@ -364,7 +393,7 @@ def main():
     # plots
     out["lower_edge"] = plot_lower_edge(exploration, truth, q_min, FIGS / "lower_edge_qmin.png")
     out["xi_table"] = plot_xi(exploration, truth, [("Q_min", q_min), ("Q_max", q_max)], FIGS / "offshore_vs_xi.png",
-                              f"Offshore capacity vs. markup ξ (ε = {exploration.cap.epsilon:.3f}, tol = {exploration.tolerance})")
+                              f"Offshore capacity vs. markup ξ (ε = {exploration.cap.epsilon:.3f}, achieved tol = {exploration.tolerance:.3f})")
     out["kappa_table"], out["kappa_star_region"], out["S_dac_parity"] = plot_kappa(
         exploration, truth, q_min, FIGS / "dac_cost_scan_qmin.png")
     t9 = [r for r in out["E9"] if r.get("truth") is not None]
@@ -376,6 +405,7 @@ def main():
         out["S_dac_truth_parity"] = s0
 
     (run_root / "analysis.json").write_text(json.dumps(out, indent=1, default=_json))
+    write_table(out, FIGS / "results_table.md")
     print(json.dumps({k: out[k] for k in ("tolerance", "epsilon", "n_points", "n_cuts", "delta_cost")}, default=_json))
     for key in ("E3", "E5", "E6", "xi_scan", "xi_low", "E7", "E7_pi_kappa", "E7_geq", "E7_geq_slices", "E8", "E9", "E10",
                 "E8_tol002", "E9_tol002"):

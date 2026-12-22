@@ -297,10 +297,10 @@ def near_optimal_range(exploration, q, axis, xi=1.0, pi=1.0, kappa=1.0, margin=0
         return None, None
     e = np.zeros(len(exploration.names))
     e[exploration.index[axis]] = 1.0
-    bound = [(w, best + margin + 1e-9 * abs(best))]
+    bound = [(w, best + margin + 1e-7 * abs(best))]
     lo, _ = minimize(e, q=q, ub=bound)
     hi, _ = minimize(-e, q=q, ub=bound)
-    return lo, -hi
+    return lo, (None if hi is None else -hi)
 
 
 def lower_edge(exploration, q, x_grid):
@@ -342,7 +342,7 @@ def break_even(exploration, q, x_a, x_b, which="inner"):
     return 1 + (c_a - c_b) / (exploration.a_off * (x_b - x_a))
 
 
-def xi_first_sat(exploration, q, which="inner", rel_dx=1e-3):
+def xi_first_sat(exploration, q, which="inner", rel_dx=0.05):
     """
     xi_first = 1 - C1'(0+) / a_off and xi_sat = 1 - C1'(x_max-) / a_off from the lower
     edge (spec 7b), with x_max the largest S_off of the approximation at q

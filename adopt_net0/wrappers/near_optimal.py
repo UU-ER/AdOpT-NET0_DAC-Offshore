@@ -105,6 +105,8 @@ class NearOptimalExplorer:
         self.approximation = None
         self.nearest_retries = []  # (reported distance, inner-hull distance, distance used, fallback)
         self.separation_fallbacks = []  # separation of the cuts in the direction trial - z
+        self._last_z = None
+        self.repeated_points = 0  # nearest points replaced because they repeated
         self.cut_corrections = []  # (iteration of find_nearest_point, correction of b, scaled)
         if cost_variable is not None and cost_variable not in self.names:
             raise ValueError(f"Cost variable {cost_variable} is not an exploration variable")
@@ -511,6 +513,15 @@ class NearOptimalExplorer:
                            f"trial - z instead (separation {self.separation_fallbacks[-1]:.3e})")
                 log.warning(log_msg)
                 print(log_msg)
+        if (self.validate_cuts and self._last_z is not None and dist > 1e-6
+                and np.allclose(self._last_z, z_feas, atol=1e-2, rtol=0)):
+            # pyoNearOpt stops if the same point comes back; return the (near-optimal)
+            # support point of the cut instead, which is new information for the inner set
+            z_support, _ = self.support_function(mu)
+            if not np.allclose(self._last_z, z_support, atol=1e-2, rtol=0):
+                self.repeated_points += 1
+                z_feas = z_support
+        self._last_z = z_feas
         return z_feas, dist, mu, b_cut, 0
 
     def _inner_distance(self, trial_point):
@@ -609,6 +620,7 @@ class NearOptimalExplorer:
             "cut_corrections": self.cut_corrections,
             "nearest_retries": self.nearest_retries,
             "separation_fallbacks": self.separation_fallbacks,
+            "repeated_points": self.repeated_points,
             "cost_limit": (float(self.cost_limit) if self.cost_limit_function is None
                            else str(self.cost_limit)),
             **self.info,
