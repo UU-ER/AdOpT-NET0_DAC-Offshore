@@ -64,6 +64,9 @@ class Exploration:
         offset = np.asarray(npz["offset"], dtype=float) if "offset" in npz else lo
         points = pd.read_csv(path / "points.csv", index_col=0) if (path / "points.csv").exists() else None
         tolerance = float(npz["tolerance"]) if "tolerance" in npz else info.get("tolerance")
+        if "final_max_min_distance" in npz:
+            # not converged: the achieved max. distance is the accuracy
+            tolerance = max(tolerance or 0.0, float(npz["final_max_min_distance"]))
         exploration = cls(names=names, X=np.asarray(npz["X"], dtype=float), A=np.asarray(npz["A"], dtype=float),
                           b=np.asarray(npz["b"], dtype=float), offset=offset, scale=scale, info=info,
                           points=points, tolerance=tolerance, path=path)

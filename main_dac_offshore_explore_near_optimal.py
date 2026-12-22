@@ -446,9 +446,20 @@ def rule1_checks(explorer, hub, targets, directions=RULE1_DIRECTIONS):
                                                      record=False)
             explorer.set_cost_cap(True)
             region, y_region = explorer.optimize(expr, sense, kind=f"region {name} at Q={q}")
-            checks.append({"Q": q, "slice": "Q == q", "direction": name, "sense": "min" if sense == pyo.minimize else "max",
-                           "feasible": feasible, "region": region,
-                           "y_feasible": y_feasible.tolist(), "y_region": y_region.tolist()})
+            check = {"Q": q, "slice": "Q == q", "direction": name, "sense": "min" if sense == pyo.minimize else "max",
+                     "feasible": feasible, "region": region,
+                     "y_feasible": y_feasible.tolist(), "y_region": y_region.tolist()}
+            if name != "C_min":
+                # cheapest design at the extreme (e.g. d_on, d_offmax of the spec): the inner
+                # point that makes re-pricing exact in this direction
+                slack = 1e-7 * max(abs(region), 1.0)
+                explorer.add_constraint("const_rule1_extreme", expr >= region - slack if sense == pyo.maximize
+                                        else expr <= region + slack)
+                cost, y_cheapest = explorer.optimize(model.var_npv, pyo.minimize,
+                                                     kind=f"region cheapest at {name}, Q={q}")
+                explorer.remove_constraint("const_rule1_extreme")
+                check.update(region_cheapest_cost=cost, y_region_cheapest=y_cheapest.tolist())
+            checks.append(check)
             log_msg = f"Rule 1 at Q = {q}: {name} feasible {feasible}, region {region}"
             print(log_msg)
             log.info(log_msg)
