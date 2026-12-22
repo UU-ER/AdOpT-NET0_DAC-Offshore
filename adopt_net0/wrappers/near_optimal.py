@@ -9,7 +9,9 @@ constraints of that run (e.g. emission limits) stay active. It then
 - adds a block ``near_optimal`` to the model with the exploration variables
   y_i (linear aggregates of the model, see
   :mod:`~adopt_net0.wrappers.exploration_variables`) and the near-optimal constraint
-  var_npv <= f* + epsilon * abs(f*), where f* is the optimal var_npv,
+  var_npv <= f* + epsilon * abs(f*), where f* is the optimal var_npv, or
+  var_npv <= cost_limit(model) with a custom linear cost limit (e.g. a cost cap
+  that rises with the negative emissions),
 - computes the range [lo_i, hi_i] of each exploration variable in the near-optimal
   region (2n solves), and scales the variables to z_i = (y_i - lo_i) / (hi_i - lo_i),
   so that the near-optimal region lies in the unit box and tolerances are fractions
@@ -60,6 +62,11 @@ class NearOptimalExplorer:
         saved as the cost axis 'net_present_cost' in approximation.npz
     :param dict units: name -> unit of the exploration variables, saved in
         approximation.npz
+    :param cost_limit: function model -> linear pyomo expression, the near-optimal
+        constraint is then var_npv <= cost_limit(model) instead of
+        var_npv <= f* + epsilon * abs(f*) (epsilon is then only saved)
+    :param dict info: further information saved in exploration_info.json (e.g. the
+        definition of cost_limit), must be JSON serializable
     """
 
     def __init__(
@@ -74,6 +81,8 @@ class NearOptimalExplorer:
         fixed_tol: float = 1e-3,
         cost_variable: str = None,
         units: dict = None,
+        cost_limit=None,
+        info: dict = None,
     ):
         self.model_hub = model_hub
         self.model = model_hub.model[model_hub.info_solving_algorithms["aggregation_model"]]
@@ -87,6 +96,7 @@ class NearOptimalExplorer:
             raise ValueError(f"Cost variable {cost_variable} is not an exploration variable")
         self.cost_variable = cost_variable
         self.units = units
+        self.info = dict(info or {})
 
         self._check_linear()
 
@@ -95,7 +105,12 @@ class NearOptimalExplorer:
             if cost_optimum is None:
                 raise ValueError("Model is not solved, solve it first or pass cost_optimum")
         self.cost_optimum = cost_optimum
-        self.cost_limit = cost_optimum + epsilon * abs(cost_optimum)
+        # constant cost limit, or the expression of a custom one
+        self.cost_limit_function = cost_limit
+        if cost_limit is None:
+            self.cost_limit = cost_optimum + epsilon * abs(cost_optimum)
+        else:
+            self.cost_limit = cost_limit(self.model)
 
         # exploration variables at the optimum
         self.expressions = [term(model_hub) for term in exploration_variables.values()]
@@ -154,8 +169,9 @@ class NearOptimalExplorer:
 
         b.const_y = pyo.Constraint(b.set_explore, rule=init_y)
 
-        # near-optimal constraint
+        # near-optimal constraint (before set_instance, so the persistent solver has it)
         b.const_cost = pyo.Constraint(expr=model.var_npv <= self.cost_limit)
+        self.cost_cap_active = True
 
         # nearest point problem: min t, -t <= delta_i <= t,
         # delta_i = trial_i - z_i (constraints defined once the scaling is known)
@@ -195,6 +211,55 @@ class NearOptimalExplorer:
         log_msg = f"Model passed to gurobi_persistent in {round(time.time() - start)} s"
         print(log_msg)
         log.info(log_msg)
+
+    def set_cost_cap(self, active: bool):
+        """
+        Switches the near-optimal constraint on or off (in the persistent solver), e.g.
+        to compute extremes of the feasible set without the cost cap
+        """
+        if active == self.cost_cap_active:
+            return
+        if active:
+            self.block.const_cost.activate()
+            self.solver.add_constraint(self.block.const_cost)
+        else:
+            self.solver.remove_constraint(self.block.const_cost)
+            self.block.const_cost.deactivate()
+        self.cost_cap_active = active
+
+    def add_constraint(self, name: str, expr):
+        """
+        Adds a constraint to the explorer block and the persistent solver (replaces a
+        constraint of the same name)
+        """
+        self.remove_constraint(name)
+        self.block.add_component(name, pyo.Constraint(expr=expr))
+        self.solver.add_constraint(self.block.component(name))
+
+    def remove_constraint(self, name: str):
+        """Removes a constraint added with :meth:`add_constraint` (if it exists)"""
+        constraint = self.block.component(name)
+        if constraint is not None:
+            self.solver.remove_constraint(constraint)
+            self.block.del_component(constraint)
+
+    def optimize(self, objective_expr, sense=pyo.minimize, kind="custom", record=True):
+        """
+        Optimizes any linear expression of the model in the near-optimal region (or in
+        the feasible set if the cost cap is switched off)
+
+        :param objective_expr: linear pyomo expression
+        :param sense: pyo.minimize or pyo.maximize
+        :param str kind: shown in logs
+        :param bool record: add the exploration variables to the records (points of
+            the initial approximation and points.csv); not for points outside the
+            near-optimal region
+        :return: value of the objective, exploration variables (unscaled)
+        """
+        if record and not self.cost_cap_active:
+            raise ValueError("Points without the cost cap are not near-optimal, use record=False")
+        y = self._solve(objective_expr, sense, kind, record=record, load_all=True)
+        return pyo.value(objective_expr), y
 
     def restore(self):
         """Removes the explorer from the model and reactivates the model objectives"""
@@ -374,8 +439,13 @@ class NearOptimalExplorer:
         return z_feas, dist, mu, b_cut, 0
 
     # ---------------------------------------------------------------- solving
-    def _solve(self, objective_expr, sense, kind):
-        """Solves the model with an objective and records the exploration variables"""
+    def _solve(self, objective_expr, sense, kind, record=True, load_all=False):
+        """
+        Solves the model with an objective and records the exploration variables
+
+        :param bool load_all: load the values of all variables, not only the ones of the
+            explorer (e.g. to evaluate other expressions at the solution)
+        """
         b = self.block
         b.del_component(b.objective)
         b.objective = pyo.Objective(expr=objective_expr, sense=sense)
@@ -389,11 +459,12 @@ class NearOptimalExplorer:
             raise RuntimeError(
                 f"Near-optimal exploration ({kind}): solver terminated with {termination}"
             )
-        self.solver.load_vars(self._load_vars)
+        self.solver.load_vars() if load_all else self.solver.load_vars(self._load_vars)
 
         y = np.array([b.var_y[i].value for i in b.set_explore], dtype=float)
-        self.records.append(y)
-        self._save()
+        if record:
+            self.records.append(y)
+            self._save()
         log_msg = f"Near-optimal exploration ({kind}) solved in {round(solve_time)} s"
         print(log_msg)
         log.info(log_msg)
@@ -428,6 +499,10 @@ class NearOptimalExplorer:
             "epsilon": self.epsilon,
             "lo": None if self.lo is None else self.lo.tolist(),
             "hi": None if self.hi is None else self.hi.tolist(),
+            "cost_optimum": float(self.cost_optimum),
+            "cost_limit": (float(self.cost_limit) if self.cost_limit_function is None
+                           else str(self.cost_limit)),
+            **self.info,
         }
         (save_path / "exploration_info.json").write_text(json.dumps(info, indent=2))
         if approximation is not None:

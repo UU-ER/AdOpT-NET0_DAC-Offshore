@@ -28,6 +28,26 @@ without DAC (No_DAC baseline) with pyoNearOpt (adopt_net0.wrappers.NearOptimalEx
 4. Exploration with ORACLE (nearest-point problem, guaranteed max. distance between
    inner and outer approximation) or the probabilistic method (support function).
 
+With --cap rising (offshore_markup_from_near_optimal_space.md, section 13), the region
+is instead explored over a range of capture targets, for re-pricing it afterwards
+(dac_offshore.near_optimal_repricing):
+
+1. Reference costs, all var_npv of runs with the same typical days and the same
+   penalised objective (_optimize_north_sea_dac), in the same model: C_ref (baseline
+   design), and at Q_min, Q_mid, Q_max: C*(Q), C_on(Q) (offshore DAC fixed to 0),
+   C_offonly(Q) (onshore DAC fixed to 0, if feasible), S_off,max(Q) and C_offmax(Q)
+   (cheapest design with S_off = S_off,max(Q)). Or read from --references_json.
+2. epsilon (relative to dC*(Q) = C*(Q) - C_ref) = 1.5 x the largest of
+   (C_on - C*) / dC* and (C_offmax - C*) / dC*, unless --epsilon is given.
+3. Region: R1 model constraints and positive emissions <= baseline emissions,
+   R2 Q_min <= var_emissions_neg <= Q_max, R3 var_npv <= C_ref + (1 + epsilon) * L(Q)
+   (dac_offshore.near_optimal_costs.RisingCostCap), start point: the optimum at Q_min.
+4. The 6 core axes (EXPLORATION_VARIABLES_RISING): NPV, negative emissions, onshore
+   and offshore DAC capacity, CO2 pipeline cost (contribution to var_npv), curtailment.
+5. Rule 1 checks: per target, the feasible extremes (cost cap off) and the region
+   extremes (cost cap on) of S_off, K_pipe and K_DAC, saved in exploration_info.json
+   with the cap definition, the references and the DAC cost coefficients a_on, a_off.
+
 Each exploration is a new run Run_<n> in the results folder, documented in runs.csv
 there (dac_offshore.runs). The baseline is the run --baseline_run of
 main_dac_offshore_run_baseline_emissions.py (default: the latest one with the same
@@ -42,6 +62,7 @@ near_optimal_eps<epsilon>_<method>:
 import argparse
 import json
 import logging
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -51,6 +72,7 @@ from pyoNearOpt import oracle, prob_direction_explore
 from adopt_net0.wrappers import NearOptimalExplorer
 from adopt_net0.wrappers import exploration_variables as ev
 from dac_offshore.model_api import ModelApi
+from dac_offshore import near_optimal_costs as nc
 from dac_offshore import runs
 from dac_offshore import typical_days as td
 from dac_offshore.global_vars import *
@@ -78,14 +100,39 @@ EXPLORATION_VARIABLES = {
 }
 COST_VARIABLE = "NPV"  # saved as the cost axis 'net_present_cost' in approximation.npz
 UNITS = {
-    "DAC onshore capacity": "MW",
-    "DAC offshore capacity": "MW",
-    "Battery investment cost": "EUR",
-    "Grid investment cost": "EUR",
-    "Curtailment": "MWh",
-    "NPV": "EUR",
-    "Negative emissions": "t",
+    # var_size of DAC is the nominal capture capacity (module of 1 t/yr at 20 C, 43 % RH)
+    "DAC onshore capacity": "t/yr",
+    "DAC offshore capacity": "t/yr",
+    "Battery investment cost": "EUR/yr",
+    "Grid investment cost": "EUR/yr",
+    "CO2 pipeline cost": "EUR/yr",
+    "Curtailment": "MWh/yr",
+    # one investment period of one year, var_npv is an annual cost
+    "NPV": "EUR/yr",
+    "Negative emissions": "t/yr",
 }
+
+# --cap rising: the 6 core axes of the re-pricing (spec section 13)
+CURTAILMENT = (ev.node_level("para_production_profile", index="electricity")
+               - ev.node_level("var_generic_production", index="electricity")
+               + ev.res_curtailment())
+EXPLORATION_VARIABLES_RISING = {
+    "NPV": ev.model_level("var_npv"),
+    "Negative emissions": nc.Q_NEG,
+    "DAC onshore capacity": nc.S_ON,
+    "DAC offshore capacity": nc.S_OFF,
+    "CO2 pipeline cost": nc.K_PIPE,
+    "Curtailment": CURTAILMENT,
+}
+EPSILON_FACTOR = 1.5  # epsilon = factor x largest relative gap of C_on, C_offmax (spec section 13)
+# rule 1 checks: (name, expression, sense) per target, with and without the cost cap
+RULE1_DIRECTIONS = [
+    ("S_off_min", nc.S_OFF, pyo.minimize),
+    ("S_off_max", nc.S_OFF, pyo.maximize),
+    ("K_pipe_min", nc.K_PIPE, pyo.minimize),
+    ("K_pipe_max", nc.K_PIPE, pyo.maximize),
+    ("K_DAC_max", nc.K_DAC, pyo.maximize),
+]
 
 
 def pyo_near_opt_solver(threads):
@@ -239,6 +286,8 @@ def run_exploration(m_api, args, baseline_root, exploration_variables=EXPLORATIO
     hub.model.pop("scaled", None)  # not needed anymore, frees memory
     check_baseline_cost(model.var_npv.value, baseline_root, args.climate_year)
 
+    if args.epsilon is None:
+        args.epsilon = EPSILON
     save_path = Path(hub.data.model_config["reporting"]["save_path"]["value"]) / (
         f"near_optimal_eps{args.epsilon}_{args.method}"
     )
@@ -266,6 +315,238 @@ def run_exploration(m_api, args, baseline_root, exploration_variables=EXPLORATIO
                       max_min_distance=max_min_distance)
 
 
+# ------------------------------------------------------------------ --cap rising
+def dac_sizes(model, technology):
+    """var_size of a technology at all nodes and periods"""
+    return [
+        model.periods[period].node_blocks[node].tech_blocks_active[technology].var_size
+        for period in model.set_periods
+        for node in model.set_nodes
+        if technology in model.periods[period].node_blocks[node].tech_blocks_active
+    ]
+
+
+def set_emission_constraints(model, pos_limit, neg_target):
+    """Positive emission limit and negative emission target, as _optimize_north_sea_dac"""
+    for name in ("const_pos_emission_limit", "const_neg_emission_limit"):
+        if model.find_component(name):
+            model.del_component(name)
+    model.const_pos_emission_limit = pyo.Constraint(
+        expr=sum(model.periods[p].var_emissions_pos for p in model.set_periods) <= pos_limit)
+    model.const_neg_emission_limit = pyo.Constraint(expr=model.var_emissions_neg >= neg_target)
+
+
+def _solution(hub):
+    """Main values of the current solution, None if it is not optimal"""
+    if hub.solution.solver.termination_condition != pyo.TerminationCondition.optimal:
+        return None
+    model = nc.model_of(hub)
+    objective = pyo.value(model.objective)
+    return {
+        "npv": model.var_npv.value,
+        "objective": objective,
+        "penalty": objective - model.var_npv.value,
+        "Q": model.var_emissions_neg.value,
+        "S_on": pyo.value(nc.S_ON(hub)),
+        "S_off": pyo.value(nc.S_OFF(hub)),
+        "K_pipe": pyo.value(nc.K_PIPE(hub)),
+        "result_folder": str(hub.last_solve_info["result_folder_path"]),
+    }
+
+
+def solve_at_target(hub, pos_limit, q, case_name):
+    """
+    Minimum penalised cost at negative emissions >= q (as the emission-target runs)
+
+    :return: _solution, None if infeasible
+    """
+    hub.data.model_config["reporting"]["case_name"]["value"] = case_name
+    hub._optimize_north_sea_dac(pos_limit=pos_limit, neg_target=q)
+    return _solution(hub)
+
+
+def solve_objective(hub, expr, sense, case_name):
+    """Optimizes any expression with the solver settings of the model hub (e.g. max S_off)"""
+    model = nc.model_of(hub)
+    hub.data.model_config["reporting"]["case_name"]["value"] = case_name
+    hub._delete_objective()
+    model.objective = pyo.Objective(expr=expr, sense=sense)
+    hub._call_solver()
+    if hub.solution.solver.termination_condition != pyo.TerminationCondition.optimal:
+        return None
+    return pyo.value(expr)
+
+
+def reference_costs(hub, pos_limit, targets, cy):
+    """
+    Reference costs at the targets (spec section 13, step 1), all var_npv of the
+    penalised objective in this model (same typical days):
+    C*(Q), C_on(Q) (offshore DAC = 0), C_offonly(Q) (onshore DAC = 0, None if
+    infeasible), S_off,max(Q) and C_offmax(Q) (cheapest design with S_off = S_off,max)
+
+    :return: list of dicts, one per target
+    """
+    model = nc.model_of(hub)
+    references = []
+    for q in targets:
+        mt = f"{q / 1e6:.3f}Mt_cy{cy}"
+        ref = {"Q": q}
+        star = solve_at_target(hub, pos_limit, q, f"ref_Cstar_{mt}")
+        if star is None:
+            raise RuntimeError(f"Target {q} t/yr is infeasible")
+        ref.update(C_star=star["npv"], penalty_star=star["penalty"], S_on_star=star["S_on"],
+                   S_off_star=star["S_off"], K_pipe_star=star["K_pipe"])
+
+        for name, technology in [("C_on", nc.DAC_OFFSHORE), ("C_offonly", nc.DAC_ONSHORE)]:
+            sizes = dac_sizes(model, technology)
+            for var in sizes:
+                var.fix(0)
+            sol = solve_at_target(hub, pos_limit, q, f"ref_{name}_{mt}")
+            for var in sizes:
+                var.unfix()
+            ref[name] = None if sol is None else sol["npv"]
+            ref[f"{name}_S_off"] = None if sol is None else sol["S_off"]
+
+        set_emission_constraints(model, pos_limit, q)
+        s_off_max = solve_objective(hub, nc.S_OFF(hub), pyo.maximize, f"ref_S_off_max_{mt}")
+        model.const_s_off_at_max = pyo.Constraint(expr=nc.S_OFF(hub) >= s_off_max * (1 - 1e-6))
+        sol = solve_at_target(hub, pos_limit, q, f"ref_C_offmax_{mt}")
+        model.del_component(model.const_s_off_at_max)
+        ref.update(S_off_max=s_off_max, C_offmax=None if sol is None else sol["npv"])
+        references.append(ref)
+        log_msg = f"Reference costs at Q = {q}: {ref}"
+        print(log_msg)
+        log.info(log_msg)
+    return references
+
+
+def rule1_checks(explorer, hub, targets, directions=RULE1_DIRECTIONS):
+    """
+    Feasible extremes (cost cap off) and region extremes (cost cap on) at each fixed
+    target (spec section 6, rule 1). The region extremes are near-optimal points and are
+    added to the records.
+
+    :return: list of dicts (Q, direction, sense, feasible, region, y_feasible, y_region)
+    """
+    model = explorer.model
+    checks = []
+    for q in targets:
+        explorer.add_constraint("const_rule1_target", model.var_emissions_neg >= q)
+        for name, term, sense in directions:
+            expr = term(hub)
+            explorer.set_cost_cap(False)
+            feasible, y_feasible = explorer.optimize(expr, sense, kind=f"feasible {name} at Q={q}",
+                                                     record=False)
+            explorer.set_cost_cap(True)
+            region, y_region = explorer.optimize(expr, sense, kind=f"region {name} at Q={q}")
+            checks.append({"Q": q, "direction": name, "sense": "min" if sense == pyo.minimize else "max",
+                           "feasible": feasible, "region": region,
+                           "y_feasible": y_feasible.tolist(), "y_region": y_region.tolist()})
+            log_msg = f"Rule 1 at Q = {q}: {name} feasible {feasible}, region {region}"
+            print(log_msg)
+            log.info(log_msg)
+    explorer.remove_constraint("const_rule1_target")
+    return checks
+
+
+def run_exploration_rising(m_api, args, baseline_root, exploration_variables=EXPLORATION_VARIABLES_RISING):
+    """
+    Exploration over the capture targets Q_min..Q_max with the rising cost cap (--cap
+    rising), results in <run folder of m_api>/<climate year>/DAC
+    """
+    m_api.define_save_paths()
+    m_api.threads = args.threads
+    m_api.construct_model()
+    hub = m_api.model
+    model = nc.model_of(hub)
+    cy = args.climate_year
+    pos_limit = json.loads(m_api.baseline_emissions_path.read_text())[str(cy)]
+    q_min, q_max = args.q_min_mt * 1e6, args.q_max_mt * 1e6
+    q_mid = (args.q_mid_mt * 1e6) if args.q_mid_mt is not None else (q_min + q_max) / 2
+    targets = [q_min, q_mid, q_max]
+
+    if args.references_json:
+        references_info = json.loads(Path(args.references_json).read_text())
+    else:
+        # C_ref: baseline design (DAC-only components fixed to 0), same objective
+        model.const_pos_emission_limit = pyo.Constraint(
+            expr=sum(model.periods[p].var_emissions_pos for p in model.set_periods) <= pos_limit)
+        fixed = fix_to_baseline(model, *baseline_components(cy))
+        hub.data.model_config["reporting"]["case_name"]["value"] = f"ref_Cref_cy{cy}"
+        hub._optimize_cost_penalized()
+        for var in fixed:
+            var.unfix()
+        check_baseline_cost(model.var_npv.value, baseline_root, cy)
+        references_info = {"C_ref": model.var_npv.value, "penalty_ref": pyo.value(model.objective) - model.var_npv.value,
+                           "references": reference_costs(hub, pos_limit, targets, cy)}
+    c_ref = references_info["C_ref"]
+    references = references_info["references"]
+
+    epsilon, ratios = nc.choose_epsilon(c_ref, references, EPSILON_FACTOR)
+    if args.epsilon is not None:
+        epsilon = args.epsilon
+    by_q = {round(ref["Q"]): ref for ref in references}
+    cap = nc.RisingCostCap(c_ref, by_q[round(q_min)]["C_star"], by_q[round(q_max)]["C_star"],
+                           q_min, q_max, epsilon)
+    log_msg = (f"epsilon = {epsilon} (proposed {EPSILON_FACTOR} x max of {ratios}), windows at the targets: "
+               f"{[cap.window(ref['Q'], ref['C_star']) for ref in references]}")
+    print(log_msg)
+    log.info(log_msg)
+
+    # start point: optimum at Q_min, then R2 instead of the fixed target
+    solve_at_target(hub, pos_limit, q_min, f"{SCENARIO}_start_Qmin_cy{cy}")
+    model.del_component(model.const_neg_emission_limit)
+    model.const_q_min = pyo.Constraint(expr=model.var_emissions_neg >= q_min)
+    model.const_q_max = pyo.Constraint(expr=model.var_emissions_neg <= q_max)
+    hub.model.pop("scaled", None)
+
+    save_path = Path(hub.data.model_config["reporting"]["save_path"]["value"]) / (
+        f"near_optimal_rising_eps{round(epsilon, 4)}_{args.method}_tol{args.tolerance}"
+    )
+    a_on, a_off = nc.dac_cost_coefficients(hub)
+    info = {
+        "cap": cap.to_dict(),
+        "references": references_info,
+        "epsilon_ratios": ratios,
+        "epsilon_proposed": EPSILON_FACTOR * max(v for r in ratios for k, v in r.items() if k != "Q"),
+        "a_on": a_on,
+        "a_off": a_off,
+        "cost_axes": {"cost": "NPV", "Q": "Negative emissions", "S_on": "DAC onshore capacity",
+                      "S_off": "DAC offshore capacity", "K_pipe": "CO2 pipeline cost",
+                      "Cu": "Curtailment"},
+        "units": {name: UNITS.get(name, "") for name in exploration_variables},
+        "targets": targets,
+        "tolerance": args.tolerance,
+        "method": args.method,
+    }
+    explorer = NearOptimalExplorer(
+        hub,
+        exploration_variables,
+        epsilon=epsilon,
+        save_path=save_path,
+        tee=False,
+        cost_variable=COST_VARIABLE,
+        units=UNITS,
+        cost_limit=cap,
+        info=info,
+    )
+    explorer.compute_bounds()
+    if args.rule1_checks:
+        explorer.info["rule1"] = rule1_checks(explorer, hub, targets)
+    poly_approx = explorer.initial_approximation(solver=pyo_near_opt_solver(args.threads))
+    max_min_distance = None
+    start = time.time()
+    try:
+        max_min_distance = explore(explorer, poly_approx, args.method, args.tolerance,
+                                   args.max_iterations, args.threads, save_path)
+    finally:
+        explorer.info["exploration_time_s"] = time.time() - start
+        explorer.info["n_solves"] = len(explorer.records)
+        explorer.save(approximation=poly_approx, tolerance=args.tolerance,
+                      max_min_distance=max_min_distance)
+    return explorer, save_path
+
+
 def run_settings(args, exploration_variables=EXPLORATION_VARIABLES, **settings):
     """Settings of the run in runs.csv"""
     return runs.run_settings(args, scenario=SCENARIO, exploration_variables=list(exploration_variables),
@@ -273,22 +554,45 @@ def run_settings(args, exploration_variables=EXPLORATION_VARIABLES, **settings):
 
 
 def main(args):
+    if args.cap == "rising" and (args.q_min_mt is None or args.q_max_mt is None):
+        raise ValueError("--cap rising needs --q_min_mt and --q_max_mt")
+    if args.cap == "fixed" and args.epsilon is None:
+        args.epsilon = EPSILON  # documented in runs.csv
     # baseline run with the same typical days (main_dac_offshore_run_baseline_emissions.py)
     baseline_root = runs.find_baseline_run(SAVE_PATHS[args.run_on], args.baseline_run, args.typical_days,
                                            args.td_method, args.extreme_periods)
+    exploration_variables = EXPLORATION_VARIABLES_RISING if args.cap == "rising" else EXPLORATION_VARIABLES
     run_root = runs.job_run(SAVE_PATHS[args.run_on], run_settings(
-        args, baseline_run=baseline_root.name), args.run)
+        args, exploration_variables, baseline_run=baseline_root.name), args.run)
     m_api = ModelApi(test=TEST, run_root=run_root, climate_year=args.climate_year, scenario=SCENARIO,
                      baseline_root=baseline_root)
     build_model(m_api, args.typical_days, args.td_method, args.extreme_periods)
     td.check_baseline_sequence(m_api, baseline_root)
-    run_exploration(m_api, args, baseline_root)
+    if args.cap == "rising":
+        run_exploration_rising(m_api, args, baseline_root)
+    else:
+        run_exploration(m_api, args, baseline_root)
 
 
 def add_arguments(parser, typical_days=1, extreme_periods=True):
     parser.add_argument("--run_on", type=str, default="local", choices=["local", "euler"])
     parser.add_argument("--climate_year", type=int, default=CLIMATE_YEARS[0])
-    parser.add_argument("--epsilon", type=float, default=EPSILON)
+    parser.add_argument("--cap", type=str, default="fixed", choices=["fixed", "rising"],
+                        help="fixed: npv <= (1 + epsilon) npv* around the No_DAC design (old runs); "
+                             "rising: rising cost cap over Q_min..Q_max (re-pricing, spec section 13)")
+    parser.add_argument("--epsilon", type=float, default=None,
+                        help=f"fixed: relative to npv* (default {EPSILON}); rising: relative to the "
+                             f"DAC-related cost increase dC*(Q) (default: {EPSILON_FACTOR} x the largest "
+                             f"relative gap of C_on and C_offmax)")
+    parser.add_argument("--q_min_mt", type=float, default=None, help="rising: lowest capture target, Mt/yr")
+    parser.add_argument("--q_max_mt", type=float, default=None, help="rising: highest capture target, Mt/yr")
+    parser.add_argument("--q_mid_mt", type=float, default=None,
+                        help="rising: target in between for the references and checks (default: middle)")
+    parser.add_argument("--references_json", type=str, default=None,
+                        help="rising: reference costs (C_ref and per target C_star, C_on, C_offmax, ...) "
+                             "instead of solving them, format of 'references' in exploration_info.json")
+    parser.add_argument("--rule1_checks", action=argparse.BooleanOptionalAction, default=True,
+                        help="rising: feasible and region extremes per target (2 x 5 solves per target)")
     parser.add_argument("--method", type=str, default=METHOD, choices=["oracle", "probabilistic"])
     parser.add_argument("--tolerance", type=float, default=TOLERANCE)
     parser.add_argument("--max_iterations", type=int, default=MAX_ITERATIONS)
