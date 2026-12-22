@@ -28,10 +28,15 @@ without DAC (No_DAC baseline) with pyoNearOpt (adopt_net0.wrappers.NearOptimalEx
 4. Exploration with ORACLE (nearest-point problem, guaranteed max. distance between
    inner and outer approximation) or the probabilistic method (support function).
 
-Results are saved in the run folder of the DAC scenario, in
+Each exploration is a new run Run_<n> in the results folder, documented in runs.csv
+there (dac_offshore.runs). The baseline is the run --baseline_run of
+main_dac_offshore_run_baseline_emissions.py (default: the latest one with the same
+typical days). Results are saved in Run_<n>/<climate year>/DAC, in
 near_optimal_eps<epsilon>_<method>:
 - points.csv: exploration variables of all solves (unscaled, first row: optimum)
-- approximation.npz: inner (X) and outer (A z <= b) approximation (scaled)
+- approximation.npz: inner (X) and outer (A z <= b) approximation (scaled), in the
+  polytope format of the ZEN-garden MGA plugin (cost axis 'net_present_cost', optimum
+  z_star / u_star, scale and offset)
 - exploration_info.json: names, epsilon and range of the variables (for the scaling)
 """
 import argparse
@@ -46,6 +51,8 @@ from pyoNearOpt import oracle, prob_direction_explore
 from adopt_net0.wrappers import NearOptimalExplorer
 from adopt_net0.wrappers import exploration_variables as ev
 from dac_offshore.model_api import ModelApi
+from dac_offshore import runs
+from dac_offshore import typical_days as td
 from dac_offshore.global_vars import *
 
 log = logging.getLogger(__name__)
@@ -69,6 +76,16 @@ EXPLORATION_VARIABLES = {
     "NPV": ev.model_level("var_npv"),
     "Negative emissions": ev.model_level("var_emissions_neg"),
 }
+COST_VARIABLE = "NPV"  # saved as the cost axis 'net_present_cost' in approximation.npz
+UNITS = {
+    "DAC onshore capacity": "MW",
+    "DAC offshore capacity": "MW",
+    "Battery investment cost": "EUR",
+    "Grid investment cost": "EUR",
+    "Curtailment": "MWh",
+    "NPV": "EUR",
+    "Negative emissions": "t",
+}
 
 
 def pyo_near_opt_solver(threads):
@@ -81,51 +98,32 @@ def pyo_near_opt_solver(threads):
     return solver
 
 
-def build_model(cy, run_on, typical_days, td_method, extreme_periods, baseline_results):
+def build_model(m_api, typical_days, td_method, extreme_periods):
     """
-    :return: ModelApi of the DAC scenario and folder 2040_<run id> of the baseline run
+    Reads the data of the DAC scenario (m_api) with the typical days of the No_DAC
+    baseline, as main_dac_offshore_run_emission_target.main
     """
     if not typical_days:
         raise ValueError("Typical days are required (same as for the baseline run)")
-
-    # as main_dac_offshore_run_emission_target_reducedTS.main
-    from main_dac_offshore_run_emission_target_reducedTS import (
-        baseline_technologies,
-        build_model_baseline_days,
-        check_baseline_sequence,
-        td_tag,
-    )
-
-    tag = td_tag(typical_days, td_method, extreme_periods)
-    run_id = f"{RUN_ID}_{tag}"
-    m_api = ModelApi(test=TEST, run_id=run_id, climate_year=cy, scenario=SCENARIO)
-    m_api.baseline_emissions_path = m_api.baseline_emissions_path.with_name(
-        f"{m_api.baseline_emissions_path.stem}_{tag}.json"
-    )
     if not m_api.baseline_emissions_path.exists():
-        raise FileNotFoundError(f"{m_api.baseline_emissions_path} not found, run "
-                                "main_dac_offshore_run_baseline_emissions_reducedTS.py first")
-    m_baseline = ModelApi(test=TEST, run_id=run_id, climate_year=cy, scenario=BASELINE_SCENARIO[0])
-    build_model_baseline_days(m_api, baseline_technologies(m_baseline.input_data_path),
-                              typical_days, td_method, extreme_periods)
-    baseline_root = Path(baseline_results) if baseline_results else SAVE_PATHS[run_on] / (
-        f"2040_test_{run_id}" if TEST else f"2040_{run_id}")
-    check_baseline_sequence(m_api, baseline_root)
-    return m_api, baseline_root
+        raise FileNotFoundError(f"{m_api.baseline_emissions_path} not found, run the baseline first")
+
+    input_data_path_baseline = ModelApi(test=m_api.test, climate_year=m_api.climate_year,
+                                        scenario=BASELINE_SCENARIO[0]).input_data_path
+    td.build_model_baseline_days(m_api, td.baseline_technologies(input_data_path_baseline),
+                                 typical_days, td_method, extreme_periods)
 
 
 def baseline_components(cy):
     """(node, technology) and networks of the No_DAC input data, named as in the model"""
-    from main_dac_offshore_run_emission_target_reducedTS import baseline_technologies
-
-    input_data_path = ModelApi(test=TEST, run_id=RUN_ID, climate_year=cy,
+    input_data_path = ModelApi(test=TEST, climate_year=cy,
                                scenario=BASELINE_SCENARIO[0]).input_data_path
     networks = set()
     for path in Path(input_data_path).glob("period*/Networks.json"):
         at_period = json.loads(path.read_text())
         networks.update(at_period["new"])
         networks.update(f"{network}_existing" for network in at_period["existing"])
-    return baseline_technologies(input_data_path), networks
+    return td.baseline_technologies(input_data_path), networks
 
 
 def fix_to_baseline(model, technologies, networks):
@@ -176,6 +174,10 @@ def check_baseline_cost(npv, baseline_root, cy):
 
 
 def explore(explorer, poly_approx, method, tolerance, max_iterations, threads, save_path):
+    """
+    :return: final max. distance between inner and outer approximation (ORACLE),
+        None for the probabilistic method
+    """
     if method == "oracle":
         algo = oracle(
             poly_approx=poly_approx,
@@ -187,6 +189,7 @@ def explore(explorer, poly_approx, method, tolerance, max_iterations, threads, s
         )
         history = algo.refine_approximations()
         history.to_pickle(save_path / "oracle_history.pkl")
+        return float(history["max_min_distance"].dropna().iloc[-1])
     else:
         algo = prob_direction_explore(
             support_function=explorer.support_function,
@@ -203,12 +206,17 @@ def explore(explorer, poly_approx, method, tolerance, max_iterations, threads, s
             for name in ["ci_lower_history", "ci_upper_history", "mean_gap_history", "max_gap_history"]
         }
         (save_path / "probabilistic_history.json").write_text(json.dumps(history, indent=2))
+        return None
 
 
-def main(args):
-    m_api, baseline_root = build_model(args.climate_year, args.run_on, args.typical_days, 1,
-                                       args.extreme_periods, args.baseline_results)
-    m_api.define_save_paths(SAVE_PATHS[args.run_on])
+def run_exploration(m_api, args, baseline_root, exploration_variables=EXPLORATION_VARIABLES):
+    """
+    Optimum (baseline design) and near-optimal exploration of the DAC model (m_api, data
+    read), results in <run folder of m_api>/<climate year>/DAC
+
+    :param baseline_root: folder of the baseline run (Summary.xlsx for the cost check)
+    """
+    m_api.define_save_paths()
     m_api.threads = args.threads  # the explorer reads it from the config as well
     m_api.construct_model()
     hub = m_api.model
@@ -240,22 +248,44 @@ def main(args):
 
     explorer = NearOptimalExplorer(
         hub,
-        EXPLORATION_VARIABLES,
+        exploration_variables,
         epsilon=args.epsilon,
         save_path=save_path,
+        tee=True,
+        cost_variable=COST_VARIABLE if COST_VARIABLE in exploration_variables else None,
+        units=UNITS,
     )
     explorer.compute_bounds()
     poly_approx = explorer.initial_approximation(solver=pyo_near_opt_solver(args.threads))
+    max_min_distance = None
     try:
-        explore(explorer, poly_approx, args.method, args.tolerance, args.max_iterations,
-                args.threads, save_path)
+        max_min_distance = explore(explorer, poly_approx, args.method, args.tolerance,
+                                   args.max_iterations, args.threads, save_path)
     finally:
-        explorer.save(approximation=poly_approx)
+        explorer.save(approximation=poly_approx, tolerance=args.tolerance,
+                      max_min_distance=max_min_distance)
 
 
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
-    parser = argparse.ArgumentParser()
+def run_settings(args, exploration_variables=EXPLORATION_VARIABLES, **settings):
+    """Settings of the run in runs.csv"""
+    return runs.run_settings(args, scenario=SCENARIO, exploration_variables=list(exploration_variables),
+                             **settings)
+
+
+def main(args):
+    # baseline run with the same typical days (main_dac_offshore_run_baseline_emissions.py)
+    baseline_root = runs.find_baseline_run(SAVE_PATHS[args.run_on], args.baseline_run, args.typical_days,
+                                           args.td_method, args.extreme_periods)
+    run_root = runs.job_run(SAVE_PATHS[args.run_on], run_settings(
+        args, baseline_run=baseline_root.name), args.run)
+    m_api = ModelApi(test=TEST, run_root=run_root, climate_year=args.climate_year, scenario=SCENARIO,
+                     baseline_root=baseline_root)
+    build_model(m_api, args.typical_days, args.td_method, args.extreme_periods)
+    td.check_baseline_sequence(m_api, baseline_root)
+    run_exploration(m_api, args, baseline_root)
+
+
+def add_arguments(parser, typical_days=1, extreme_periods=True):
     parser.add_argument("--run_on", type=str, default="local", choices=["local", "euler"])
     parser.add_argument("--climate_year", type=int, default=CLIMATE_YEARS[0])
     parser.add_argument("--epsilon", type=float, default=EPSILON)
@@ -263,9 +293,12 @@ if __name__ == "__main__":
     parser.add_argument("--tolerance", type=float, default=TOLERANCE)
     parser.add_argument("--max_iterations", type=int, default=MAX_ITERATIONS)
     parser.add_argument("--threads", type=int, default=THREADS, help="default: THREADS in global_vars")
-    # typical days, must be the same as for the baseline run
-    parser.add_argument("--typical_days", type=int, default=1)
-    parser.add_argument("--extreme_periods", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--baseline_results", type=str, default=None,
-                        help="folder 2040_<run id> of the baseline run, default: in the save path")
+    td.add_arguments(parser, typical_days, extreme_periods)  # must be the same as for the baseline run
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    runs.add_run_arguments(parser, baseline=True)
     main(parser.parse_args())

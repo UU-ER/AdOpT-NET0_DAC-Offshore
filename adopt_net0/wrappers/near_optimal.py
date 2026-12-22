@@ -56,6 +56,10 @@ class NearOptimalExplorer:
     :param float fixed_tol: an exploration variable with a smaller range (unscaled,
         or below 1e-6 relative) in the near-optimal region is considered fixed
     :param bool tee: print the solver output
+    :param str cost_variable: name of the exploration variable that is var_npv, it is
+        saved as the cost axis 'net_present_cost' in approximation.npz
+    :param dict units: name -> unit of the exploration variables, saved in
+        approximation.npz
     """
 
     def __init__(
@@ -68,6 +72,8 @@ class NearOptimalExplorer:
         save_path=None,
         tee: bool = False,
         fixed_tol: float = 1e-3,
+        cost_variable: str = None,
+        units: dict = None,
     ):
         self.model_hub = model_hub
         self.model = model_hub.model[model_hub.info_solving_algorithms["aggregation_model"]]
@@ -77,6 +83,10 @@ class NearOptimalExplorer:
         self.save_path = Path(save_path) if save_path is not None else None
         self.tee = tee
         self.fixed_tol = fixed_tol
+        if cost_variable is not None and cost_variable not in self.names:
+            raise ValueError(f"Cost variable {cost_variable} is not an exploration variable")
+        self.cost_variable = cost_variable
+        self.units = units
 
         self._check_linear()
 
@@ -171,16 +181,20 @@ class NearOptimalExplorer:
             json.dumps(self.model_hub.data.model_config["solveroptions"], default=str)
         )
         solveroptions["solver"]["value"] = "gurobi_persistent"
+        # crossover as in the config: barrier without crossover also gives optimal
+        # duals (cuts of ORACLE), crossover is expensive for large models
         self.solver = get_gurobi_parameters(solveroptions)
-        # a basic solution gives exact vertices and duals (cuts of ORACLE)
-        self.solver.options["Crossover"] = -1
         for option, value in (solver_options or {}).items():
             self.solver.options[option] = value
 
         log_msg = "Near-optimal exploration: passing model to gurobi_persistent"
         print(log_msg)
         log.info(log_msg)
+        start = time.time()
         self.solver.set_instance(self.model)
+        log_msg = f"Model passed to gurobi_persistent in {round(time.time() - start)} s"
+        print(log_msg)
+        log.info(log_msg)
 
     def restore(self):
         """Removes the explorer from the model and reactivates the model objectives"""
@@ -380,7 +394,9 @@ class NearOptimalExplorer:
         y = np.array([b.var_y[i].value for i in b.set_explore], dtype=float)
         self.records.append(y)
         self._save()
-        log.info(f"Near-optimal exploration ({kind}) solved in {round(solve_time)} s")
+        log_msg = f"Near-optimal exploration ({kind}) solved in {round(solve_time)} s"
+        print(log_msg)
+        log.info(log_msg)
         return y
 
     # ---------------------------------------------------------------- records
@@ -391,13 +407,16 @@ class NearOptimalExplorer:
         """
         return pd.DataFrame(self.records, columns=self.names)
 
-    def save(self, save_path=None, approximation=None):
+    def save(self, save_path=None, approximation=None, tolerance=None, max_min_distance=None):
         """
         Saves the exploration variables of all solves (points.csv) and optionally a
         pyoNearOpt approximation (approximation.npz)
 
         :param save_path: folder, default: save_path of the explorer
         :param approximation: pyoNearOpt approximation
+        :param float tolerance: tolerance of the exploration (saved with the approximation)
+        :param float max_min_distance: final max. distance between inner and outer
+            approximation (ORACLE), saved with the approximation
         """
         save_path = Path(save_path) if save_path is not None else self.save_path
         if save_path is None:
@@ -414,11 +433,48 @@ class NearOptimalExplorer:
         if approximation is not None:
             np.savez(
                 save_path / "approximation.npz",
-                A=approximation.A,
-                b=approximation.b,
-                X=approximation.X,
-                names=np.array(self.names),
+                **self._approximation_arrays(approximation, tolerance, max_min_distance),
             )
+
+    def _approximation_arrays(self, approximation, tolerance, max_min_distance):
+        """
+        Approximation in the polytope format of the ZEN-garden MGA plugin
+        (zen_garden_plugins/mga/polytope_io.py): the cost axis is named
+        'net_present_cost', z_star / u_star are the optimum (scaled / unscaled) of the
+        other variables, physical = scaled * scale + offset
+        """
+        arrays = dict(A=approximation.A, b=approximation.b, X=approximation.X)
+        names = list(self.names)
+        if self.cost_variable is None:
+            arrays["name_list"] = np.array(names)
+            return arrays
+        k = names.index(self.cost_variable)
+        names[k] = "net_present_cost"
+        others = [i for i in range(self.n_explore) if i != k]
+        arrays["name_list"] = np.array(names)
+        if self.lo is not None:
+            arrays.update(
+                z_star=self.scale(self.y_optimum)[others],
+                u_star=self.y_optimum[others],
+                scale=self.width,
+                offset=self.lo,
+                bounds_phys=np.column_stack([self.lo, self.hi]),
+            )
+        arrays.update(
+            z_star_phys=self.y_optimum,
+            c_star=float(self.cost_optimum),
+            epsilon=float(self.epsilon),
+            n_initial_rows=2 * self.n_explore,
+        )
+        if self.units is not None:
+            arrays["units"] = np.array([self.units.get(name, "") for name in self.names])
+        if tolerance is not None:
+            arrays["tolerance"] = float(tolerance)
+        if max_min_distance is not None:
+            arrays["final_max_min_distance"] = float(max_min_distance)
+            if tolerance is not None:
+                arrays["converged"] = bool(max_min_distance < tolerance)
+        return arrays
 
     def _save(self):
         # after every solve, so that long runs can be inspected and are not lost

@@ -93,6 +93,8 @@ class InputDataCreator:
                                index_col=0)
 
         for node in cls.nodes.onshore:
+            if node not in m.data.technology_data["period1"]:
+                continue  # not modelled (test with a subset of nodes)
             new_at_node = \
                 new_tecs[new_tecs['Node'] == node][['Technology', 'Capacity our work']].set_index(
                     'Technology').to_dict()[
