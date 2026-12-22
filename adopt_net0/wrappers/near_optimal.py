@@ -67,6 +67,9 @@ class NearOptimalExplorer:
         var_npv <= f* + epsilon * abs(f*) (epsilon is then only saved)
     :param dict info: further information saved in exploration_info.json (e.g. the
         definition of cost_limit), must be JSON serializable
+    :param bool validate_cuts: check every ORACLE cut with one support-function solve in
+        the direction of the cut and move it out to the supporting hyperplane if it cuts
+        off part of the region (cuts from inexact duals are otherwise invalid)
     """
 
     def __init__(
@@ -83,6 +86,7 @@ class NearOptimalExplorer:
         units: dict = None,
         cost_limit=None,
         info: dict = None,
+        validate_cuts: bool = False,
     ):
         self.model_hub = model_hub
         self.model = model_hub.model[model_hub.info_solving_algorithms["aggregation_model"]]
@@ -92,6 +96,8 @@ class NearOptimalExplorer:
         self.save_path = Path(save_path) if save_path is not None else None
         self.tee = tee
         self.fixed_tol = fixed_tol
+        self.validate_cuts = validate_cuts
+        self.cut_corrections = []  # (iteration of find_nearest_point, correction of b, scaled)
         if cost_variable is not None and cost_variable not in self.names:
             raise ValueError(f"Cost variable {cost_variable} is not an exploration variable")
         self.cost_variable = cost_variable
@@ -436,6 +442,18 @@ class NearOptimalExplorer:
                     f"mu @ (trial - z) = {separation}, t* = {dist}"
                 )
         b_cut = float(mu @ trial_point - dist)
+        if self.validate_cuts and dist > 1e-6:
+            # the support function in the direction mu is the tightest valid cut with this
+            # normal; the dual cut is only valid if it is not below it
+            _, support = self.support_function(mu)
+            correction = support - b_cut
+            self.cut_corrections.append(float(correction))
+            if correction > 1e-9 * max(1.0, abs(b_cut)):
+                log_msg = (f"Cut from the duals cuts off part of the region by {correction:.3e} "
+                           f"(scaled), moved to the supporting hyperplane")
+                log.warning(log_msg)
+                print(log_msg)
+                b_cut = support
         return z_feas, dist, mu, b_cut, 0
 
     # ---------------------------------------------------------------- solving
@@ -500,6 +518,7 @@ class NearOptimalExplorer:
             "lo": None if self.lo is None else self.lo.tolist(),
             "hi": None if self.hi is None else self.hi.tolist(),
             "cost_optimum": float(self.cost_optimum),
+            "cut_corrections": self.cut_corrections,
             "cost_limit": (float(self.cost_limit) if self.cost_limit_function is None
                            else str(self.cost_limit)),
             **self.info,

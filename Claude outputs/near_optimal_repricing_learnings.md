@@ -87,3 +87,48 @@ Report: [near_optimal_repricing_report.md](near_optimal_repricing_report.md). Br
 - **Evidence:** survey rows 0.03–0.10 (S_off = 0.26, 0.44, 0.70, 0.88 Mt; S_on ≈ 0).
 - **Consequence:** Use Q_min = 5 %, Q_max = 20 % of Q_tech (the spec's own example), so that the optimum is all offshore and unsaturated at Q_min and mixed at Q_max.
 - **Confidence:** high.
+
+### L10: "Most offshore" ≠ "least onshore": d_offmax is far more expensive than the Offshore-only design
+- **When / where:** 2026-12-22, §2.3 references / E4, `Run_1/explore_main` log
+- **Category:** method / mistake (in the spec)
+- **What happened:** At Q_min = 0.4653 Mt/yr the Offshore-only design (S_on = 0) is the parity optimum itself (C_offonly = C* = 4578.97 M€/yr, S_off = 0.439 Mt). But S_off,max(Q_min) = 1.2 Mt/yr (all three platforms full, 0.76 Mt idle), and the cheapest such design costs C_offmax = 5120.80 M€/yr, i.e. (C_offmax − C*)/ΔC* = 0.954. At Q_mid it is 0.039, at Q_max 0 (offshore saturated at the optimum).
+- **Learning:** Capacity can be built and left idle (or oversized), so at a fixed target the design with the most offshore capacity is not the one with the least onshore capacity. Spec §8 ("least onshore DAC is the same as most offshore DAC, so the condition is the same") and §2/§13 ("C_offmax from the Offshore Only runs if the target is reachable offshore") are wrong whenever S_off,max(Q) exceeds the offshore capacity the target needs. Rule 1 for ξ < 1 needs max K_mark, i.e. d_offmax with idle capacity, which costs almost a second DAC fleet.
+- **Evidence:** reference costs at Q_min: C_on/C* gap 0.060, C_offmax gap 0.954; ε proposed 1.5 × 0.954 = 1.43.
+- **Consequence:** ε chosen by the spec's rule becomes huge (1.43) at low targets. For ξ < 1 at low targets, rule 1 practically never holds with a sensible ε; rely on rule 3 or direct runs. The note should distinguish d_offmax (max S_off) from d_offonly (min S_on) and say that the η-view (onshore markup, needs min S_on) is not equivalent to ξ < 1 (needs max S_off).
+- **Confidence:** high (numbers from the model).
+
+### L11: With a rising cap over a wide Q range, tol × range(NPV) dwarfs the siting cost differences
+- **When / where:** 2026-12-22, E0/compute_bounds, main exploration (ε = 1.43, tol = 0.05)
+- **Category:** method / numerics
+- **What happened:** The NPV axis in the region spans 4.579–9.737 bn €/yr (range 5.16 bn). δ = tol × range = 258 M€/yr. The onshore/offshore gap at Q_min is C_on − C* = 34.4 M€/yr, the ΔC* at Q_min 568 M€/yr.
+- **Learning:** The spec's tolerance check (tol × cost range ≤ ¼ of C_on(Q_min) − C*(Q_min)) would need tol ≤ 0.0017 here. The cost range is set by the Q range (ΔC* grows ~4×) and by ε (here 1.43, driven by d_offmax, L10), not by the siting question. Uniform l∞ tolerance in scaled space cannot resolve small cost differences on a long cost axis.
+- **Evidence:** "Near-optimal range: min NPV = 4578980875.75, max NPV = 9736623199.85".
+- **Consequence:** For resolving siting at low targets: explore per target (narrow Q range), weight the cost axis (spec §14 optional), or use a much smaller ε (then rely on rule 3 for ξ < 1). Report the bounds' width (UB − LB) next to every re-priced number.
+- **Confidence:** high.
+
+### L12: For cost *decreases*, the feasible max-K design is "build everything at its size limit and leave it idle"
+- **When / where:** 2026-12-22, E4, rule-1 checks at Q_min
+- **Category:** method
+- **What happened:** Feasible K_pipe,max(Q_min) = 110.3 bn €/yr (all CO₂ arcs at size_max = 500 000 t/h), K_DAC,max = 7.40 bn €/yr (DAC at size_max everywhere); region values 3.37 bn and 5.28 bn. S_off,max is bounded by the platform caps (1.2 Mt) and is in the region only because ε = 1.43.
+- **Learning:** Rule 1 for a decrease asks for the design that uses most of a cost group; without a use constraint this is a degenerate idle-capacity design bounded only by size_max. Rule 1 therefore holds for decreases only where the size limits are tight (platform caps) and ε is huge. It is sufficient but far from necessary: the truth runs at π = 0.25 and κ = 0.4 do not move at all.
+- **Evidence:** rule-1 log lines; truth E8/E9 designs identical to parity.
+- **Consequence:** For π < 1 and κ < 1 (and ξ < 1 at low targets) use rule 3. In the note, say that rule 1 for decreases is generally unattainable, not just "unlikely".
+- **Confidence:** high.
+
+### L13: ORACLE crashed after 2 iterations: barrier without crossover gives inexact cuts
+- **When / where:** 2026-12-22, E0, first main exploration (`Run_1/explore_main`)
+- **Category:** numerics / mistake
+- **What happened:** `ValueError: Added cut but resulting outer approximation appears infeasible`. The 2nd cut cut off three inner points by 1.4e-3 (scaled), which were verified to lie on the cost cap (slack −5e-5 €), i.e. inside the region. pyoNearOpt pushes a cut back by at most 1e-4 and raises otherwise.
+- **Learning:** The cut is mu·z ≤ mu·trial − t* with mu the dual of the nearest-point constraints; it is only valid with exact duals. ConfigModel has `crossover = 0`; with barrier without crossover the duals are not accurate enough on the unscaled model (var_npv ~ 1e10). The comment in `_define_solver` ("barrier without crossover also gives optimal duals") is wrong in practice.
+- **Evidence:** cut row 13 of `approximation.npz` in `explore_main`: max violation 0.001446 at points 25–27; cap slack of those points −4.8e-5 €.
+- **Consequence:** New option `--solver_options '{"Crossover": -1}'` for the explorer (default in the experiment driver). On the full model crossover is expensive; alternatives: crossover only for the nearest-point solves, or a validity check of each cut against the inner points before adding it (and a fallback, e.g. re-solve with crossover).
+- **Confidence:** high for the diagnosis that the cut is invalid; medium that crossover fixes it (see next entries).
+
+### L14: Crossover does not fix it: dual cuts on the unscaled model can be invalid by 0.1 (scaled)
+- **When / where:** 2026-12-22, E0, second attempt (`explore_main2`, `explore_small2`, `Crossover = -1`)
+- **Category:** numerics / method
+- **What happened:** Both runs failed again within 3 ORACLE iterations. ε = 1.43: the 3rd cut cut off point 27 (on the cap, slack 0.0 €, Q = Q_max) by 0.103 in scaled units; ε = 0.286: violation 2.1e-4.
+- **Learning:** The explorer solves the *unscaled* AdOpT model (coefficients from ~1e-10 to ~1e10; the hub itself solves a scaled copy). Gurobi reports "optimal", but the duals of the nearest-point constraints are not accurate enough to give valid cuts. Any optimal dual of an LP gives a globally valid cut, so the error is numerical, and it is not small.
+- **Evidence:** cut rows of `approximation.npz` in `explore_main2` / `explore_small2` vs. inner points; cap slack of the violated point.
+- **Consequence:** `NearOptimalExplorer(validate_cuts=True)`: after each nearest-point solve, solve the support function in the cut direction μ and use b = max(μ·trial − t*, max_region μ·z). That cut is valid by construction (primal values only), costs one extra solve per iteration, and the corrections are saved in `exploration_info.json` (`cut_corrections`). Default on in `--cap rising`. On the full model, validated cuts are a must; also consider solving the explorer on the scaled model.
+- **Confidence:** high (two independent failures, verified points).

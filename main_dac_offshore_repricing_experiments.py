@@ -141,7 +141,7 @@ def step_explore(run_root, args):
     explore_args = argparse.Namespace(
         climate_year=CLIMATE_YEAR, threads=args.threads, q_min_mt=args.q_min_mt, q_max_mt=args.q_max_mt,
         q_mid_mt=args.q_mid_mt, epsilon=args.epsilon, references_json=args.references_json,
-        rule1_checks=True, method="oracle", tolerance=args.tolerance, max_iterations=args.max_iterations,
+        rule1_checks=True, method="oracle", solver_options=args.solver_options, tolerance=args.tolerance, max_iterations=args.max_iterations,
     )
     if args.subfolder:
         # several explorations in the same run: own folder for the results of the solves
@@ -202,6 +202,7 @@ def ground_truth(run_root, q, xi=1.0, pi=1.0, kappa=1.0, threads=2, penalized=Fa
         "off_nodes": node_sizes(hub, nc.DAC_OFFSHORE),
         "time_s": time.time() - start,
     }
+    out["pipe_factor"] = pipeline_cost_factor(hub)
     # cost groups at input prices (the cost change took effect if K = phi * K_input)
     out["K_on_input"] = values["K_on"] / kappa
     out["K_mark_input"] = values["K_mark"] / (xi * kappa)
@@ -211,11 +212,41 @@ def ground_truth(run_root, q, xi=1.0, pi=1.0, kappa=1.0, threads=2, penalized=Fa
     return out
 
 
+def pipeline_cost_factor(hub):
+    """
+    Annualised gamma2 of every CO2 pipeline arc in the model divided by the value from the
+    input data (gamma2.csv): (min, max) over the arcs, = (pi, pi) if the change took effect
+    """
+    import pandas as pd
+    from adopt_net0.components.utilities import annualize
+
+    model = nc.model_of(hub)
+    ratios = []
+    for period in model.set_periods:
+        for netw in model.periods[period].network_block:
+            if not netw.startswith("CO2_Pipeline"):
+                continue
+            netw_data = hub.data.network_data[period][netw]
+            gamma2 = pd.read_csv(Path(m_api_small(None, "DAC").input_data_path) / period / "network_topology"
+                                 / "new" / netw / "gamma2.csv", index_col=0, sep=None, engine="python")
+            factor = annualize(netw_data.economics["discount_rate"], netw_data.economics["lifetime"],
+                               hub.data.topology["fraction_of_year_modelled"])
+            b_netw = model.periods[period].network_block[netw]
+            for arc in b_netw.set_arcs:
+                original = gamma2.at[arc[0], arc[1]] * factor
+                if original > 0:
+                    ratios.append(pyo.value(b_netw.arc_block[arc].para_capex_gamma2) / original)
+    return (min(ratios), max(ratios)) if ratios else None
+
+
 def _truth_worker(task):
     run_root, case, threads = task
     logging.basicConfig(level=logging.WARNING)
     try:
-        return ground_truth(run_root, threads=threads, **case)
+        tag = case.get("tag")
+        result = ground_truth(run_root, threads=threads, **{k: v for k, v in case.items() if k != "tag"})
+        result["tag"] = tag
+        return result
     except Exception as error:  # keep the other cases
         return {**case, "termination": f"error: {error!r}"}
 
@@ -232,9 +263,65 @@ def step_truth(run_root, cases, workers, threads, out_name):
             nc.save_json(out_path, done)
 
 
+# ------------------------------------------------------------- rule 2 / bisection
+def step_region_check(run_root, exploration_path, q, weights, threads, out_name):
+    """
+    Rule 2 (spec section 6) for a direction of change w (weights per cost group, e.g.
+    {"K_mark": 0.3, "K_pipe": 0.5}): min sum_k w_k K_k at Q >= q over the feasible set and
+    over the region (R2, R3 of the exploration, rebuilt in a fresh model)
+    """
+    info = json.loads((Path(exploration_path) / "exploration_info.json").read_text())
+    cap = nc.RisingCostCap.from_dict(info["cap"])
+    m_api, _ = build_dac(Path(run_root) / "truth", threads, baseline_root=run_root)
+    hub = m_api.model
+    model = nc.model_of(hub)
+    explore_script.set_emission_constraints(model, pos_limit(run_root), q)
+    model.const_q_min = pyo.Constraint(expr=model.var_emissions_neg >= cap.q_min)
+    model.const_q_max = pyo.Constraint(expr=model.var_emissions_neg <= cap.q_max)
+    terms = {"K_on": nc.K_ON, "K_mark": nc.K_MARK, "K_pipe": nc.K_PIPE, "K_DAC": nc.K_DAC}
+    expr = sum(w * terms[name](hub) for name, w in weights.items())
+    hub._delete_objective()
+    model.objective = pyo.Objective(expr=expr)
+    solver = pyo.SolverFactory("gurobi")
+    solver.options["Threads"] = threads
+    result = {"q": q, "weights": weights, "exploration": str(exploration_path)}
+    for label, with_cap in (("feasible", False), ("region", True)):
+        if with_cap:
+            model.const_cap = pyo.Constraint(expr=model.var_npv <= cap(model))
+        res = solver.solve(model)
+        result[label] = pyo.value(expr) if res.solver.termination_condition == pyo.TerminationCondition.optimal else None
+        result[f"{label}_npv"] = model.var_npv.value
+    print(result)
+    out_path = Path(run_root) / f"{out_name}.json"
+    done = json.loads(out_path.read_text()) if out_path.exists() else []
+    nc.save_json(out_path, done + [result])
+
+
+def step_bisect(run_root, q, lo, hi, iterations, threads, out_name, s_threshold=1.0, saturation=None):
+    """
+    Ground-truth bisection on xi: xi_first (smallest xi with S_off <= s_threshold) or, with
+    saturation = S_off,max, xi_sat (largest xi with S_off >= saturation - s_threshold)
+    """
+    history = []
+    for _ in range(iterations):
+        xi = (lo + hi) / 2
+        r = ground_truth(run_root, q, xi=xi, threads=threads)
+        history.append({k: r.get(k) for k in ("xi", "npv", "S_on", "S_off", "termination")})
+        print(history[-1])
+        if saturation is None:
+            lo, hi = (xi, hi) if r["S_off"] > s_threshold else (lo, xi)
+        else:
+            lo, hi = (xi, hi) if r["S_off"] >= saturation - s_threshold else (lo, xi)
+    result = {"q": q, "kind": "xi_sat" if saturation else "xi_first", "interval": [lo, hi], "history": history}
+    out_path = Path(run_root) / f"{out_name}.json"
+    done = json.loads(out_path.read_text()) if out_path.exists() else []
+    nc.save_json(out_path, done + [result])
+    print(result)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=["baseline", "survey", "explore", "truth"])
+    parser.add_argument("step", choices=["baseline", "survey", "explore", "truth", "region_check", "bisect"])
     parser.add_argument("--run", type=str, default=None, help="existing run (e.g. Run_1), default: new run")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--fractions", type=float, nargs="*",
@@ -247,10 +334,19 @@ def main():
     parser.add_argument("--tolerance", type=float, default=0.05)
     parser.add_argument("--max_iterations", type=int, default=400)
     parser.add_argument("--label", type=str, default="main")
+    parser.add_argument("--solver_options", type=str, default='{"Crossover": -1}',
+                        help="explore: gurobi options of the explorer (json)")
     parser.add_argument("--subfolder", type=str, default=None)
     parser.add_argument("--cases", type=str, help="truth: json file with a list of cases (q, xi, pi, kappa, fix)")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--out", type=str, default="truth")
+    parser.add_argument("--q", type=float, help="region_check, bisect: target, t/yr")
+    parser.add_argument("--weights", type=str, help='region_check: json, e.g. {"K_mark": 0.3, "K_pipe": 0.5}')
+    parser.add_argument("--exploration", type=str, help="region_check: folder of the exploration")
+    parser.add_argument("--lo", type=float)
+    parser.add_argument("--hi", type=float)
+    parser.add_argument("--iterations", type=int, default=7)
+    parser.add_argument("--saturation", type=float, default=None, help="bisect: S_off,max for xi_sat")
     args = parser.parse_args()
 
     save_path = SAVE_PATHS["local"] / RESULTS
@@ -268,6 +364,11 @@ def main():
     elif args.step == "truth":
         cases = json.loads(Path(args.cases).read_text())
         step_truth(run_root, cases, args.workers, args.threads, args.out)
+    elif args.step == "region_check":
+        step_region_check(run_root, args.exploration, args.q, json.loads(args.weights), args.threads, args.out)
+    elif args.step == "bisect":
+        step_bisect(run_root, args.q, args.lo, args.hi, args.iterations, args.threads, args.out,
+                    saturation=args.saturation)
 
 
 if __name__ == "__main__":

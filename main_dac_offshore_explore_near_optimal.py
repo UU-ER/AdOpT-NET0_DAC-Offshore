@@ -518,6 +518,7 @@ def run_exploration_rising(m_api, args, baseline_root, exploration_variables=EXP
         "targets": targets,
         "tolerance": args.tolerance,
         "method": args.method,
+        "solver_options": getattr(args, "solver_options", None),
     }
     explorer = NearOptimalExplorer(
         hub,
@@ -529,6 +530,8 @@ def run_exploration_rising(m_api, args, baseline_root, exploration_variables=EXP
         units=UNITS,
         cost_limit=cap,
         info=info,
+        solver_options=json.loads(args.solver_options) if getattr(args, "solver_options", None) else None,
+        validate_cuts=getattr(args, "validate_cuts", True),
     )
     explorer.compute_bounds()
     if args.rule1_checks:
@@ -591,6 +594,12 @@ def add_arguments(parser, typical_days=1, extreme_periods=True):
     parser.add_argument("--references_json", type=str, default=None,
                         help="rising: reference costs (C_ref and per target C_star, C_on, C_offmax, ...) "
                              "instead of solving them, format of 'references' in exploration_info.json")
+    parser.add_argument("--solver_options", type=str, default=None,
+                        help='rising: gurobi options of the explorer as json, e.g. {"Crossover": -1} '
+                             "(exact duals for the ORACLE cuts)")
+    parser.add_argument("--validate_cuts", action=argparse.BooleanOptionalAction, default=True,
+                        help="rising: check every ORACLE cut with a support-function solve (one more solve "
+                             "per iteration)")
     parser.add_argument("--rule1_checks", action=argparse.BooleanOptionalAction, default=True,
                         help="rising: feasible and region extremes per target (2 x 5 solves per target)")
     parser.add_argument("--method", type=str, default=METHOD, choices=["oracle", "probabilistic"])

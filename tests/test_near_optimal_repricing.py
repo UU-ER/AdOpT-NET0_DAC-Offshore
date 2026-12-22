@@ -190,3 +190,25 @@ def test_unscale_round_trip():
     y = np.array([3.9, 1.0, 0.3, 0.7, 0.0, 0.0])
     assert np.allclose(exploration.unscale(exploration.scale_y(y)), y)
     assert np.allclose(exploration.Y[1], [3.85, 1.0, 0.5, 0.5, 0.0, 0.0])
+
+
+@pytest.mark.skipif(not _gurobi_available(), reason="gurobi not available")
+def test_nearest_point_cut_is_valid():
+    """The (validated) cut of find_nearest_point keeps all vertices of the region"""
+    from adopt_net0.wrappers import NearOptimalExplorer
+    from adopt_net0.wrappers import exploration_variables as ev
+
+    hub = toy_hub()
+    cap = RisingCostCap(3, 4, 5, 1, 2, epsilon=0.5)
+    explorer = NearOptimalExplorer(
+        hub, {"x": ev.custom(lambda h, model: model.x, "x"), "y": ev.custom(lambda h, model: model.y, "y")},
+        epsilon=0.5, cost_limit=cap, validate_cuts=True)
+    explorer.set_bounds([0, 0], [2, 1])
+    # region in (x, y): y <= x, 1 <= x + y <= 2, y >= 0: vertices (1, 0), (2, 0), (1, 1), (0.5, 0.5)
+    vertices = explorer.scale(np.array([[1, 0], [2, 0], [1, 1], [0.5, 0.5]]))
+    for trial in ([0.0, 1.0], [1.0, 1.0], [0.0, 0.0]):
+        z, dist, mu, b, _ = explorer.find_nearest_point(np.array(trial))
+        assert dist > 0
+        assert np.all(vertices @ mu <= b + 1e-7)
+        assert mu @ np.array(trial) > b - 1e-9  # the trial point is cut off (or on the cut)
+    assert len(explorer.cut_corrections) == 3
