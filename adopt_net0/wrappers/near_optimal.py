@@ -42,6 +42,9 @@ from ..utilities import get_gurobi_parameters
 
 log = logging.getLogger(__name__)
 
+# re-solves of a nearest-point problem whose distance is provably wrong (numerics)
+NEAREST_RETRY_OPTIONS = [{"NumericFocus": 3}, {"NumericFocus": 3, "Method": 1}]
+
 
 class NearOptimalExplorer:
     """
@@ -97,6 +100,10 @@ class NearOptimalExplorer:
         self.tee = tee
         self.fixed_tol = fixed_tol
         self.validate_cuts = validate_cuts
+        # pyoNearOpt approximation (set before ORACLE): its inner points bound the distance
+        # of a trial point to the region, which checks the nearest-point solves
+        self.approximation = None
+        self.nearest_retries = []  # (reported distance, inner-hull distance, distance after retry)
         self.cut_corrections = []  # (iteration of find_nearest_point, correction of b, scaled)
         if cost_variable is not None and cost_variable not in self.names:
             raise ValueError(f"Cost variable {cost_variable} is not an exploration variable")
@@ -423,8 +430,35 @@ class NearOptimalExplorer:
             self.solver.update_var(b.var_trial[i])
 
         y = self._solve(b.var_t, pyo.minimize, kind="nearest")
-        z_feas = self.scale(y)
         dist = max(float(b.var_t.value), 0.0)
+        inner_dist = self._inner_distance(trial_point)
+        if inner_dist is not None and dist > inner_dist + 1e-6:
+            # the inner points are near-optimal, so the distance to the region cannot be
+            # larger: the solve is numerically wrong, re-solve with more robust settings
+            reported = dist
+            for options in NEAREST_RETRY_OPTIONS:
+                previous = {name: self.solver.options.get(name) for name in options}
+                for name, value in options.items():
+                    self.solver.options[name] = value
+                try:
+                    y = self._solve(b.var_t, pyo.minimize, kind=f"nearest retry {options}")
+                finally:
+                    for name, value in previous.items():
+                        if value is None:
+                            self.solver.options.pop(name, None)
+                        else:
+                            self.solver.options[name] = value
+                dist = max(float(b.var_t.value), 0.0)
+                if dist <= inner_dist + 1e-6:
+                    break
+            self.nearest_retries.append((reported, inner_dist, dist))
+            log_msg = (f"Nearest-point solve gave distance {reported}, more than the distance "
+                       f"{inner_dist} to the inner approximation; after retry: {dist}")
+            log.warning(log_msg)
+            print(log_msg)
+            if dist > inner_dist + 1e-6:
+                raise RuntimeError(log_msg)
+        z_feas = self.scale(y)
         mu = np.array(
             [self.solver.get_linear_constraint_attr(b.const_nearest[i], "Pi") for i in b.set_explore],
             dtype=float,
@@ -455,6 +489,24 @@ class NearOptimalExplorer:
                 print(log_msg)
                 b_cut = support
         return z_feas, dist, mu, b_cut, 0
+
+    def _inner_distance(self, trial_point):
+        """l-inf distance of a trial point (scaled) to the convex hull of the inner points"""
+        if self.approximation is None or len(self.approximation.X) == 0:
+            return None
+        from scipy.optimize import linprog
+
+        X = np.asarray(self.approximation.X, dtype=float)
+        k, n = X.shape
+        # variables: lambda (k), s; |trial - X^T lambda| <= s, sum lambda = 1
+        c = np.zeros(k + 1)
+        c[-1] = 1.0
+        A_ub = np.vstack([np.hstack([X.T, -np.ones((n, 1))]), np.hstack([-X.T, -np.ones((n, 1))])])
+        b_ub = np.concatenate([trial_point, -trial_point])
+        A_eq = np.hstack([np.ones((1, k)), np.zeros((1, 1))])
+        res = linprog(c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=[1.0],
+                      bounds=[(0, None)] * (k + 1), method="highs")
+        return float(res.fun) if res.status == 0 else None
 
     # ---------------------------------------------------------------- solving
     def _solve(self, objective_expr, sense, kind, record=True, load_all=False):
@@ -519,6 +571,7 @@ class NearOptimalExplorer:
             "hi": None if self.hi is None else self.hi.tolist(),
             "cost_optimum": float(self.cost_optimum),
             "cut_corrections": self.cut_corrections,
+            "nearest_retries": self.nearest_retries,
             "cost_limit": (float(self.cost_limit) if self.cost_limit_function is None
                            else str(self.cost_limit)),
             **self.info,

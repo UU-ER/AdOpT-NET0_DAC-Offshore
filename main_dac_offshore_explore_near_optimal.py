@@ -127,6 +127,8 @@ EXPLORATION_VARIABLES_RISING = {
 EPSILON_FACTOR = 1.5  # epsilon = factor x largest relative gap of C_on, C_offmax (spec section 13)
 # rule 1 checks: (name, expression, sense) per target, with and without the cost cap
 RULE1_DIRECTIONS = [
+    # cheapest design at the target: also an inner point of the slice
+    ("C_min", ev.model_level("var_npv"), pyo.minimize),
     ("S_off_min", nc.S_OFF, pyo.minimize),
     ("S_off_max", nc.S_OFF, pyo.maximize),
     ("K_pipe_min", nc.K_PIPE, pyo.minimize),
@@ -226,6 +228,7 @@ def explore(explorer, poly_approx, method, tolerance, max_iterations, threads, s
         None for the probabilistic method
     """
     if method == "oracle":
+        explorer.approximation = poly_approx  # checks the nearest-point solves
         algo = oracle(
             poly_approx=poly_approx,
             find_nearest_point=explorer.find_nearest_point,
@@ -426,12 +429,16 @@ def rule1_checks(explorer, hub, targets, directions=RULE1_DIRECTIONS):
     target (spec section 6, rule 1). The region extremes are near-optimal points and are
     added to the records.
 
+    The target is fixed as var_emissions_neg == q: with the rising cap, a design with
+    Q(d) > q may be in the region only because the cap is higher at Q(d), and does not
+    bound the cost of the winner at q (rule 1 needs C(d_ext) <= cap(q)).
+
     :return: list of dicts (Q, direction, sense, feasible, region, y_feasible, y_region)
     """
     model = explorer.model
     checks = []
     for q in targets:
-        explorer.add_constraint("const_rule1_target", model.var_emissions_neg >= q)
+        explorer.add_constraint("const_rule1_target", model.var_emissions_neg == q)
         for name, term, sense in directions:
             expr = term(hub)
             explorer.set_cost_cap(False)
@@ -439,7 +446,7 @@ def rule1_checks(explorer, hub, targets, directions=RULE1_DIRECTIONS):
                                                      record=False)
             explorer.set_cost_cap(True)
             region, y_region = explorer.optimize(expr, sense, kind=f"region {name} at Q={q}")
-            checks.append({"Q": q, "direction": name, "sense": "min" if sense == pyo.minimize else "max",
+            checks.append({"Q": q, "slice": "Q == q", "direction": name, "sense": "min" if sense == pyo.minimize else "max",
                            "feasible": feasible, "region": region,
                            "y_feasible": y_feasible.tolist(), "y_region": y_region.tolist()})
             log_msg = f"Rule 1 at Q = {q}: {name} feasible {feasible}, region {region}"

@@ -132,3 +132,30 @@ Report: [near_optimal_repricing_report.md](near_optimal_repricing_report.md). Br
 - **Evidence:** cut rows of `approximation.npz` in `explore_main2` / `explore_small2` vs. inner points; cap slack of the violated point.
 - **Consequence:** `NearOptimalExplorer(validate_cuts=True)`: after each nearest-point solve, solve the support function in the cut direction μ and use b = max(μ·trial − t*, max_region μ·z). That cut is valid by construction (primal values only), costs one extra solve per iteration, and the corrections are saved in `exploration_info.json` (`cut_corrections`). Default on in `--cap rising`. On the full model, validated cuts are a must; also consider solving the explorer on the scaled model.
 - **Confidence:** high (two independent failures, verified points).
+
+### L15: The nearest-point LP itself can return a wrong optimum; check it against the inner hull
+- **When / where:** 2026-12-22, E0, `explore_main3` (validated cuts), ORACLE iteration ≈ 37
+- **Category:** numerics
+- **What happened:** pyoNearOpt raised "Maximum distance between outer and inner approximations is 0.0830, but distance to near-optimal region is 0.2247". All 64 inner points were verified to be in the region (cap slack ≥ 0) and all validated cuts kept them (max violation 2e-15), so dist(region) ≤ dist(inner hull) ≤ 0.084: the nearest-point solve reported t* = 0.225 wrongly (and its dual cut was off by 0.35).
+- **Learning:** On the unscaled model Gurobi sometimes reports "optimal" for a clearly suboptimal nearest-point solution. The l∞ distance to the inner hull (a tiny LP over the known points) is a cheap, rigorous upper bound to detect it.
+- **Evidence:** log of `explore_main3`; checks of `approximation.npz`.
+- **Consequence:** `find_nearest_point` now compares t* with the inner-hull distance and re-solves with `NumericFocus 3`, then additionally `Method 1`, raising if still inconsistent (`nearest_retries` in `exploration_info.json`). The root cause (explorer on the unscaled model) remains; on the full model, solve the explorer on the scaled model or with NumericFocus.
+- **Confidence:** high.
+
+### L16: Rule 1 with a rising cap must be checked at Q(d) = Q, not Q(d) ≥ Q (counterexample)
+- **When / where:** 2026-12-22, E7, `explore_small3` (ε = 0.286)
+- **Category:** method / mistake (mine, and imprecise in the spec)
+- **What happened:** The rule-1 check with the slice Q(d) ≥ Q_min found S_off,max = 1.2 Mt in the region, because at Q ≳ 1.3 Mt full platforms are cheap enough relative to the higher cap there. At ξ = 0.2 the true winner (S_off = 0.79 Mt at Q = Q_min, parity cost 4784 M€/yr) is above the cap at Q_min (4741.5 M€/yr). Re-pricing gives UB = 4259.5 M€/yr against truth 4252.6 M€/yr: not exact (difference 6.9 M€/yr, inside δ = 163 M€/yr, so it does not show as a failure at this tolerance). Rule 3 flagged the case correctly (cap binding).
+- **Learning:** The rule-1 proof needs C(d_φ) ≤ C(d_ext) ≤ cap(Q(d_φ)). With a rising cap, a d_ext at a higher Q only gives C(d_ext) ≤ cap(Q(d_ext)), which can be above cap(Q(d_φ)). The extreme design must be in the region **at the target itself** (Q(d) = Q; then cap(Q) ≤ cap(Q(d_φ)) because the cap rises).
+- **Evidence:** truth ξ = 0.2 at Q_min (`truth_main.json`), cap at Q_min = 4741.5 M€/yr, parity cost of the winner = 4252.6 + 0.8 · 841.17 · 0.790 = 4784 M€/yr.
+- **Consequence:** `rule1_checks` now fixes var_emissions_neg == q. The spec (§11 "The rules of section 6 apply per target") should say explicitly: check the extreme at Q(d) = Q.
+- **Confidence:** high.
+
+### L17: Slices Q(d) ≥ q of the approximations lose ORACLE's error bound, most at the ends of the Q range
+- **When / where:** 2026-12-22, E3 on `explore_small3`
+- **Category:** method
+- **What happened:** At Q_max the parity slice gave LB = 6366.6, UB = 7040.6 M€/yr (gap 674 M€/yr), although tol × range(NPV) = 123 M€/yr. At Q_min the gap was 0 (the start point is the Q_min optimum).
+- **Learning:** The l∞ guarantee holds for the full polytopes. Intersecting both with Q ≥ q removes inner points just below q that "cover" outer points just above it, so the inner slice can be much worse than tol. LB and UB stay valid bounds, only the gap bound is lost.
+- **Evidence:** E3 rows of the preliminary E7 evaluation.
+- **Consequence:** Add the cost-optimal design at every reported target as an inner point (now: direction "C_min" in the per-target checks). Report UB − LB for every slice; do not quote δ as the accuracy of a slice.
+- **Confidence:** high.
