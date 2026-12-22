@@ -13,13 +13,11 @@ from pathlib import Path
 # FULL SETTINGS
 BASELINE_SCENARIO = ['No_DAC']
 DAC_SCENARIOS = ['DAC', 'Onshore_DAC_only', 'Offshore_DAC_only']
-DAC_ALL = ['DAC']
 SCENARIOS = BASELINE_SCENARIO + DAC_SCENARIOS
 CLIMATE_YEARS = [1995, 2008, 2009]
 CO2_PRICE = 189
 GAS_PRICE = 72
 NEGATIVE_EMMISSIONS_MT = [2, 4, 6, 8]
-RUN_ID = 1
 TEST=False
 THREADS = 8  # gurobi threads of all solves, overwrites ConfigModel.json (None: keep)
 
