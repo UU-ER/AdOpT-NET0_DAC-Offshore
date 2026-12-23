@@ -45,15 +45,19 @@ All scripts run from the repository folder, locally (`--run_on local`) or on Eul
 | 0 | Input data | `main_dac_offshore_create_input_data.py` | – | clean data | `dac_offshore/input_data/` |
 | 1 | Baseline: cost-optimal system without DAC, its positive emissions are the limit of all DAC runs | `main_dac_offshore_run_baseline_emissions.py` | `01_baseline.sh` (one task per climate year) | 0 | `Run_<n>/baseline_emissions_cy<year>.json`, `Run_<n>/<year>/No_DAC/` |
 | 2 | Cost at emission targets: minimum cost per scenario, target and climate year | `main_dac_offshore_run_emission_target.py` | `03_emission_target.sh` (36 tasks) | 1 | `Run_<n>/<year>/<scenario>/` |
-| 3 | Near-optimal exploration around the baseline design (`--cap fixed`, ORACLE) | `main_dac_offshore_explore_near_optimal.py` | `04_near_optimal.sh` | 1, typical days | `.../DAC/near_optimal_eps<ε>_oracle/` |
-| 4 | Near-optimal exploration at a capture target, for re-pricing (`--cap target`, batch ORACLE) | `main_dac_offshore_explore_near_optimal.py` | `05_near_optimal_target.sh` (one task per target) | 1, typical days | `.../DAC/near_optimal_target<q>Mt_.../` |
+| 3 | Near-optimal exploration at a capture target, for re-pricing (`--cap target`, batch ORACLE) | `main_dac_offshore_explore_near_optimal.py` | `05_near_optimal_target.sh` (one task per target) | 1, typical days | `.../DAC/near_optimal_target<q>Mt_.../` |
 | – | Verification of the re-pricing on a 5-node model (local) | `main_dac_offshore_repricing_experiments.py`, `main_dac_offshore_repricing_analysis*.py` | – | – | `results/near_optimal_repricing/`, `Claude outputs/` |
-| – | Small test of run 3 (one node, local) | `main_dac_offshore_explore_near_optimal_test.py` | – | – | new run |
+| – | Small test of the near-optimal exploration around the baseline design (one node, local) | `main_dac_offshore_explore_near_optimal_test.py` | – | – | new run |
 
 The runs that need a baseline take the latest baseline run with the same time resolution,
-or the one given with `--baseline_run Run_<n>`. Run 4 can also explore a range of targets
-at once (`--cap rising`); one exploration per target gives much tighter bounds. Options of
-every script: `python <script> --help`.
+or the one given with `--baseline_run Run_<n>`. Options of every script:
+`python <script> --help`.
+
+Further explorations are available as options but not part of the study runs:
+`--cap fixed` explores around the baseline design without a capture target (cost
+≤ (1 + ε) × baseline cost, negative emissions free; `euler/04_near_optimal.sh`), and
+`--cap rising` explores a range of capture targets at once (one exploration per target,
+run 3, gives much tighter bounds).
 
 ### On Euler
 
