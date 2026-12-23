@@ -1,6 +1,6 @@
 """
 Tests of the cost limit of NearOptimalExplorer and of the re-pricing of saved
-explorations (dac_offshore.near_optimal_repricing), on hand-made models and polytopes
+explorations (dac_offshore.near_optimal.repricing), on hand-made models and polytopes
 """
 from types import SimpleNamespace
 
@@ -8,8 +8,8 @@ import numpy as np
 import pyomo.environ as pyo
 import pytest
 
-from dac_offshore.near_optimal_costs import FlatCostCap, RisingCostCap, choose_epsilon, cost_cap_from_dict
-from dac_offshore.near_optimal_repricing import Exploration, break_even, reprice, xi_first_sat
+from dac_offshore.near_optimal.caps import FlatCostCap, RisingCostCap, choose_epsilon, cost_cap_from_dict
+from dac_offshore.near_optimal.repricing import Exploration, break_even, reprice, xi_first_sat
 
 NAMES = ["NPV", "Negative emissions", "DAC onshore capacity", "DAC offshore capacity",
          "CO2 pipeline cost", "Curtailment"]
@@ -223,7 +223,7 @@ def test_reprice_without_q_axis():
 
 def test_question_direction_is_repriced_optimum():
     """The support direction of a question has its maximiser at the re-priced optimum"""
-    from main_dac_offshore_explore_near_optimal import question_direction
+    from dac_offshore.near_optimal.methods import question_direction
 
     exploration = abc_exploration()
     explorer = SimpleNamespace(names=NAMES, n_explore=len(NAMES), width=exploration.scale)

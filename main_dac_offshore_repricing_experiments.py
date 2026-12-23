@@ -20,22 +20,22 @@ The input data stays untouched: nodes, typical days and cost changes are applied
 after the data is read.
 """
 import argparse
-import copy
 import json
 import logging
 import multiprocessing
 import time
 from pathlib import Path
 
-import numpy as np
 import pyomo.environ as pyo
 
-from dac_offshore import near_optimal_costs as nc
+from dac_offshore.near_optimal import costs as nc
+from dac_offshore.near_optimal import exploration, model_setup
+from dac_offshore.near_optimal.caps import cost_cap_from_dict
+from dac_offshore.near_optimal.variables import CURTAILMENT
 from dac_offshore import runs
 from dac_offshore import typical_days as td
 from dac_offshore.model_api import ModelApi
 from dac_offshore.global_vars import BASELINE_SCENARIO, CLIMATE_YEARS, SAVE_PATHS
-import main_dac_offshore_explore_near_optimal as explore_script
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ def build_dac(run_root, threads=4, cost_factors=None, baseline_root=None):
     :return: ModelApi, list of changed parameters
     """
     m_api = m_api_small(run_root, "DAC", baseline_root)
-    explore_script.build_model(m_api, TYPICAL_DAYS, TD_METHOD, EXTREME_PERIODS)
+    model_setup.build_model(m_api, TYPICAL_DAYS, TD_METHOD, EXTREME_PERIODS)
     changed = nc.scale_cost_data(m_api.model.data, **(cost_factors or {}))
     m_api.define_save_paths()
     m_api.threads = threads
@@ -106,26 +106,26 @@ def step_survey(run_root, threads, fractions):
     hub = m_api.model
     model = nc.model_of(hub)
     limit = pos_limit(run_root)
-    explore_script.set_emission_constraints(model, limit, 0)
+    model_setup.set_emission_constraints(model, limit, 0)
     start = time.time()
-    q_tech = explore_script.solve_objective(hub, model.var_emissions_neg, pyo.maximize, "Q_tech")
-    s_off_max = explore_script.solve_objective(hub, nc.S_OFF(hub), pyo.maximize, "S_off_max_noQ")
+    q_tech = model_setup.solve_objective(hub, model.var_emissions_neg, pyo.maximize, "Q_tech")
+    s_off_max = model_setup.solve_objective(hub, nc.S_OFF(hub), pyo.maximize, "S_off_max_noQ")
     survey = {"Q_tech": q_tech, "S_off_max_any_Q": s_off_max, "time_Q_tech_s": time.time() - start,
               "targets": []}
     for fraction in fractions:
         q = fraction * q_tech
         row = {"fraction": fraction, "Q": q}
         start = time.time()
-        sol = explore_script.solve_at_target(hub, limit, q, f"survey_{fraction}")
+        sol = model_setup.solve_at_target(hub, limit, q, f"survey_{fraction}")
         row.update(time_s=time.time() - start, C_star=sol["npv"], penalty=sol["penalty"],
                    S_on=sol["S_on"], S_off=sol["S_off"], K_pipe=sol["K_pipe"],
                    on_nodes=node_sizes(hub, nc.DAC_ONSHORE), off_nodes=node_sizes(hub, nc.DAC_OFFSHORE),
                    check=nc.check_cost_groups(hub))
         for name, technology in [("C_on", nc.DAC_OFFSHORE), ("C_offonly", nc.DAC_ONSHORE)]:
-            sizes = explore_script.dac_sizes(model, technology)
+            sizes = model_setup.dac_sizes(model, technology)
             for var in sizes:
                 var.fix(0)
-            sol = explore_script.solve_at_target(hub, limit, q, f"survey_{name}_{fraction}")
+            sol = model_setup.solve_at_target(hub, limit, q, f"survey_{name}_{fraction}")
             for var in sizes:
                 var.unfix()
             row[name] = None if sol is None else sol["npv"]
@@ -138,7 +138,7 @@ def step_survey(run_root, threads, fractions):
 def step_explore(run_root, args):
     """Exploration with the rising cap, as main_dac_offshore_explore_near_optimal --cap rising"""
     m_api = m_api_small(run_root, "DAC")
-    explore_script.build_model(m_api, TYPICAL_DAYS, TD_METHOD, EXTREME_PERIODS)
+    model_setup.build_model(m_api, TYPICAL_DAYS, TD_METHOD, EXTREME_PERIODS)
     td.check_baseline_sequence(m_api, Path(run_root))
     explore_args = argparse.Namespace(
         climate_year=CLIMATE_YEAR, threads=args.threads, q_min_mt=args.q_min_mt, q_max_mt=args.q_max_mt,
@@ -150,7 +150,7 @@ def step_explore(run_root, args):
         # several explorations in the same run: own folder for the results of the solves
         m_api.run_root = Path(run_root) / args.subfolder
     start = time.time()
-    explorer, save_path = explore_script.run_exploration_rising(m_api, explore_args, Path(run_root))
+    explorer, save_path = exploration.run_exploration_rising(m_api, explore_args, Path(run_root))
     print(f"Exploration in {time.time() - start:.0f} s, results in {save_path}")
     (Path(run_root) / f"exploration_{args.label}.txt").write_text(str(save_path))
 
@@ -164,7 +164,7 @@ def build_worker_model(run_root, threads, baseline_root):
 def step_explore_target(run_root, args):
     """Exploration at one capture target, as main_dac_offshore_explore_near_optimal --cap target"""
     m_api = m_api_small(run_root, "DAC")
-    explore_script.build_model(m_api, TYPICAL_DAYS, TD_METHOD, EXTREME_PERIODS)
+    model_setup.build_model(m_api, TYPICAL_DAYS, TD_METHOD, EXTREME_PERIODS)
     td.check_baseline_sequence(m_api, Path(run_root))
     explore_args = argparse.Namespace(
         climate_year=CLIMATE_YEAR, threads=args.threads, q_mt=args.q_mt, epsilon=args.epsilon,
@@ -177,7 +177,7 @@ def step_explore_target(run_root, args):
         m_api.run_root = Path(run_root) / args.subfolder
     start = time.time()
     worker_root = Path(run_root) / (args.subfolder or "") / "workers"
-    explorer, save_path = explore_script.run_exploration_target(
+    explorer, save_path = exploration.run_exploration_target(
         m_api, explore_args, Path(run_root), worker_builder="main_dac_offshore_repricing_experiments:build_worker_model",
         worker_kwargs={"run_root": str(worker_root), "threads": args.worker_threads,
                        "baseline_root": str(run_root)})
@@ -201,7 +201,7 @@ def ground_truth(run_root, q, xi=1.0, pi=1.0, kappa=1.0, threads=2, penalized=Fa
                                 baseline_root=run_root)
     hub = m_api.model
     model = nc.model_of(hub)
-    explore_script.set_emission_constraints(model, pos_limit(run_root), q)
+    model_setup.set_emission_constraints(model, pos_limit(run_root), q)
     if fix and "S_off" in fix:
         model.const_fix_s_off = pyo.Constraint(expr=nc.S_OFF(hub) == fix["S_off"])
     hub._delete_objective()
@@ -220,7 +220,7 @@ def ground_truth(run_root, q, xi=1.0, pi=1.0, kappa=1.0, threads=2, penalized=Fa
     a_on, a_off = nc.dac_cost_coefficients(hub)  # at the changed prices
     values = {name: pyo.value(term(hub)) for name, term in [
         ("S_on", nc.S_ON), ("S_off", nc.S_OFF), ("K_on", nc.K_ON), ("K_mark", nc.K_MARK),
-        ("K_pipe", nc.K_PIPE), ("Cu", explore_script.CURTAILMENT)]}
+        ("K_pipe", nc.K_PIPE), ("Cu", CURTAILMENT)]}
     out = {
         "q": q, "xi": xi, "pi": pi, "kappa": kappa, "penalized": penalized, "fix": fix,
         "termination": termination,
@@ -304,11 +304,11 @@ def step_region_check(run_root, exploration_path, q, weights, threads, out_name)
     over the region (R2, R3 of the exploration, rebuilt in a fresh model)
     """
     info = json.loads((Path(exploration_path) / "exploration_info.json").read_text())
-    cap = nc.RisingCostCap.from_dict(info["cap"])
+    cap = cost_cap_from_dict(info["cap"])
     m_api, _ = build_dac(Path(run_root) / "truth", threads, baseline_root=run_root)
     hub = m_api.model
     model = nc.model_of(hub)
-    explore_script.set_emission_constraints(model, pos_limit(run_root), q)
+    model_setup.set_emission_constraints(model, pos_limit(run_root), q)
     model.const_q_min = pyo.Constraint(expr=model.var_emissions_neg >= cap.q_min)
     model.const_q_max = pyo.Constraint(expr=model.var_emissions_neg <= cap.q_max)
     terms = {"K_on": nc.K_ON, "K_mark": nc.K_MARK, "K_pipe": nc.K_PIPE, "K_DAC": nc.K_DAC}

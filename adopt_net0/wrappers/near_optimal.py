@@ -447,7 +447,7 @@ class NearOptimalExplorer:
     def batch_support_function(self, directions):
         """
         Support function for a batch of directions, solved one after another (for
-        parallel solves see dac_offshore.near_optimal_workers.SupportPool)
+        parallel solves see dac_offshore.near_optimal.workers.SupportPool)
 
         :param directions: np.ndarray of shape (k, n)
         :return: points (k, n), support values (k,)

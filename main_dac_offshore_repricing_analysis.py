@@ -1,7 +1,7 @@
 """
 Evaluation of the re-pricing experiments E0-E12 (CLAUDE_CODE_TASK_near_optimal_repricing.md)
 on the small model (main_dac_offshore_repricing_experiments.py): compares the re-priced
-explorations (dac_offshore.near_optimal_repricing) with the ground truth runs, writes
+explorations (dac_offshore.near_optimal.repricing) with the ground truth runs, writes
 all numbers to <run>/analysis.json and the plots to
 Claude outputs/near_optimal_repricing_figs.
 
@@ -19,7 +19,7 @@ import pandas as pd
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from dac_offshore import near_optimal_repricing as rp
+from dac_offshore.near_optimal import repricing as rp
 from dac_offshore.global_vars import SAVE_PATHS
 
 FIGS = Path("Claude outputs") / "near_optimal_repricing_figs"

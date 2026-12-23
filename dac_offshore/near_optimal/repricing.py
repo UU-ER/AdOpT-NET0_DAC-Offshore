@@ -22,6 +22,7 @@ and UB - LB <= tol * sum_i |w_i| * range_i (ORACLE, l-inf tolerance in scaled sp
 
 Scaling: y = offset + z * scale (offset = lo, scale = hi - lo, 1 for fixed variables).
 """
+
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,7 +31,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import linprog
 
-from dac_offshore.near_optimal_costs import cost_cap_from_dict
+from .caps import cost_cap_from_dict
 
 AXES = ("cost", "Q", "S_on", "S_off", "K_pipe", "Cu")
 SOLVER_TOL = 1e-6  # relative tolerance of the LPs (and of the model solves)
@@ -60,18 +61,39 @@ class Exploration:
         npz = np.load(path / "approximation.npz", allow_pickle=False)
         names = list(info["names"])
         lo = np.asarray(info["lo"], dtype=float)
-        scale = np.asarray(npz["scale"], dtype=float) if "scale" in npz else np.asarray(info["hi"]) - lo
+        scale = (
+            np.asarray(npz["scale"], dtype=float)
+            if "scale" in npz
+            else np.asarray(info["hi"]) - lo
+        )
         offset = np.asarray(npz["offset"], dtype=float) if "offset" in npz else lo
-        points = pd.read_csv(path / "points.csv", index_col=0) if (path / "points.csv").exists() else None
-        tolerance = float(npz["tolerance"]) if "tolerance" in npz else info.get("tolerance")
+        points = (
+            pd.read_csv(path / "points.csv", index_col=0)
+            if (path / "points.csv").exists()
+            else None
+        )
+        tolerance = (
+            float(npz["tolerance"]) if "tolerance" in npz else info.get("tolerance")
+        )
         if "final_max_min_distance" in npz:
             # not converged: the achieved max. distance is the accuracy (ORACLE: certified;
             # batch: largest gap of the sampled directions, not a certificate)
             tolerance = max(tolerance or 0.0, float(npz["final_max_min_distance"]))
-        exploration = cls(names=names, X=np.asarray(npz["X"], dtype=float), A=np.asarray(npz["A"], dtype=float),
-                          b=np.asarray(npz["b"], dtype=float), offset=offset, scale=scale, info=info,
-                          points=points, tolerance=tolerance, path=path)
-        exploration.index = {axis: names.index(name) for axis, name in info["cost_axes"].items()}
+        exploration = cls(
+            names=names,
+            X=np.asarray(npz["X"], dtype=float),
+            A=np.asarray(npz["A"], dtype=float),
+            b=np.asarray(npz["b"], dtype=float),
+            offset=offset,
+            scale=scale,
+            info=info,
+            points=points,
+            tolerance=tolerance,
+            path=path,
+        )
+        exploration.index = {
+            axis: names.index(name) for axis, name in info["cost_axes"].items()
+        }
         return exploration
 
     # ------------------------------------------------------------------ scaling
@@ -117,7 +139,7 @@ class Exploration:
         w[self.index["cost"]] = 1.0
         w[self.index["S_on"]] += (kappa - 1) * self.a_on
         w[self.index["S_off"]] += (xi * kappa - 1) * self.a_off
-        w[self.index["K_pipe"]] += (pi - 1)
+        w[self.index["K_pipe"]] += pi - 1
         return w
 
     def delta(self, w, tolerance=None):
@@ -130,7 +152,9 @@ class Exploration:
     def delta_cost(self, tolerance=None):
         """delta of the task: tol x range of the NPV axis (plus solver tolerance)"""
         tolerance = self.tolerance if tolerance is None else tolerance
-        return tolerance * self.range("cost") + SOLVER_TOL * abs(self.info["cap"]["C_star_max"])
+        return tolerance * self.range("cost") + SOLVER_TOL * abs(
+            self.info["cap"]["C_star_max"]
+        )
 
     # ----------------------------------------------------------------- LPs
     def minimize_inner(self, w, q=None, eq=None, ub=None):
@@ -148,7 +172,7 @@ class Exploration:
         if q is not None and self.has_q_axis:
             A_ub.append(-Y[:, self.index["Q"]])
             b_ub.append(-q)
-        for weights, value in (ub or []):
+        for weights, value in ub or []:
             A_ub.append(Y @ weights)
             b_ub.append(value)
         A_eq, b_eq = [np.ones(n)], [1.0]
@@ -171,7 +195,7 @@ class Exploration:
             row[self.index["Q"]] = -self.scale[self.index["Q"]]
             A_ub.append(row)
             b_ub.append(-(q - self.offset[self.index["Q"]]))
-        for weights, value in (ub or []):
+        for weights, value in ub or []:
             A_ub.append(weights * self.scale)
             b_ub.append(value - weights @ self.offset)
         A_eq, b_eq = [], []
@@ -197,10 +221,16 @@ def _linprog(c, A_ub, b_ub, A_eq, b_eq, bounds, n):
     norm = max(np.max(np.abs(c)), 1e-12)
     res = linprog(
         c / norm,
-        A_ub=np.array(A_ub) if A_ub else None, b_ub=np.array(b_ub) if b_ub else None,
-        A_eq=np.array(A_eq) if A_eq else None, b_eq=np.array(b_eq) if b_eq else None,
-        bounds=[bounds] * n, method="highs",
-        options={"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9},
+        A_ub=np.array(A_ub) if A_ub else None,
+        b_ub=np.array(b_ub) if b_ub else None,
+        A_eq=np.array(A_eq) if A_eq else None,
+        b_eq=np.array(b_eq) if b_eq else None,
+        bounds=[bounds] * n,
+        method="highs",
+        options={
+            "primal_feasibility_tolerance": 1e-9,
+            "dual_feasibility_tolerance": 1e-9,
+        },
     )
     if res.status != 0:
         return None
@@ -224,28 +254,45 @@ def rule1_status(exploration, q, direction, rel_tol=None):
 
     :return: dict (holds: True / False, or None if not checked at a target close to q)
     """
-    checks = [c for c in exploration.info.get("rule1", []) if c["direction"] == direction]
+    checks = [
+        c for c in exploration.info.get("rule1", []) if c["direction"] == direction
+    ]
     if not checks:
         return {"holds": None, "reason": f"{direction} not checked"}
     check = min(checks, key=lambda c: abs(c["Q"] - q))
     if abs(check["Q"] - q) > 1e-6 * max(abs(q), 1.0):
-        return {"holds": None, "reason": f"{direction} checked at Q = {check['Q']}, not at {q}",
-                "check_Q": check["Q"]}
+        return {
+            "holds": None,
+            "reason": f"{direction} checked at Q = {check['Q']}, not at {q}",
+            "check_Q": check["Q"],
+        }
     tolerance = exploration.tolerance if rel_tol is None else rel_tol
     if direction.startswith("S_off"):
         width = exploration.range("S_off")
     elif direction.startswith("K_pipe"):
         width = exploration.range("K_pipe")
     else:
-        width = exploration.a_on * exploration.range("S_on") + exploration.a_off * exploration.range("S_off")
+        width = exploration.a_on * exploration.range(
+            "S_on"
+        ) + exploration.a_off * exploration.range("S_off")
     gap = abs(check["feasible"] - check["region"])
-    return {"holds": bool(gap <= tolerance * width + 1e-6 * max(abs(check["feasible"]), 1.0)),
-            "feasible": check["feasible"], "region": check["region"], "gap": gap,
-            "allowed": tolerance * width}
+    return {
+        "holds": bool(
+            gap <= tolerance * width + 1e-6 * max(abs(check["feasible"]), 1.0)
+        ),
+        "feasible": check["feasible"],
+        "region": check["region"],
+        "gap": gap,
+        "allowed": tolerance * width,
+    }
 
 
 def _single_direction(xi, pi, kappa):
-    changed = [(name, value) for name, value in (("xi", xi), ("pi", pi), ("kappa", kappa)) if value != 1]
+    changed = [
+        (name, value)
+        for name, value in (("xi", xi), ("pi", pi), ("kappa", kappa))
+        if value != 1
+    ]
     if len(changed) != 1:
         return None
     name, value = changed[0]
@@ -271,10 +318,21 @@ def reprice(exploration, q, xi=1.0, pi=1.0, kappa=1.0, cap_tol=None):
     slack_inner = exploration.cap_slack(y_inner)
     slack_outer = exploration.cap_slack(y_outer)
     direction = _single_direction(xi, pi, kappa)
-    rule1 = rule1_status(exploration, q, direction) if direction else {"holds": None, "reason": "no single direction"}
+    rule1 = (
+        rule1_status(exploration, q, direction)
+        if direction
+        else {"holds": None, "reason": "no single direction"}
+    )
     result = {
-        "q": q, "xi": xi, "pi": pi, "kappa": kappa, "feasible": True,
-        "LB": lb, "UB": ub, "gap": ub - lb, "delta": exploration.delta(w),
+        "q": q,
+        "xi": xi,
+        "pi": pi,
+        "kappa": kappa,
+        "feasible": True,
+        "LB": lb,
+        "UB": ub,
+        "gap": ub - lb,
+        "delta": exploration.delta(w),
         "delta_cost": exploration.delta_cost(),
         "inner": axes_dict(exploration, y_inner),
         "outer": axes_dict(exploration, y_outer),
@@ -292,13 +350,17 @@ def axes_dict(exploration, y):
     return {axis: exploration.value(y, axis) for axis in exploration.index}
 
 
-def near_optimal_range(exploration, q, axis, xi=1.0, pi=1.0, kappa=1.0, margin=0.0, which="inner"):
+def near_optimal_range(
+    exploration, q, axis, xi=1.0, pi=1.0, kappa=1.0, margin=0.0, which="inner"
+):
     """
     Range (min, max) of an axis among the designs with Q >= q whose re-priced cost is
     within margin of the re-priced minimum (over the inner or outer approximation)
     """
     w = exploration.weights(xi, pi, kappa)
-    minimize = exploration.minimize_inner if which == "inner" else exploration.minimize_outer
+    minimize = (
+        exploration.minimize_inner if which == "inner" else exploration.minimize_outer
+    )
     best, _ = minimize(w, q=q)
     if best is None:
         return None, None
@@ -322,15 +384,22 @@ def lower_edge(exploration, q, x_grid):
     for x in x_grid:
         inner, _ = exploration.minimize_inner(w, q=q, eq={"S_off": x})
         outer, _ = exploration.minimize_outer(w, q=q, eq={"S_off": x})
-        rows.append({"x": x, "C1_inner": np.nan if inner is None else inner,
-                     "C1_outer": np.nan if outer is None else outer})
+        rows.append(
+            {
+                "x": x,
+                "C1_inner": np.nan if inner is None else inner,
+                "C1_outer": np.nan if outer is None else outer,
+            }
+        )
     return pd.DataFrame(rows)
 
 
 def _edge_slope(exploration, q, x, dx, which):
     """(C1(x + dx) - C1(x)) / dx on the inner or outer approximation"""
     w = exploration.weights()
-    minimize = exploration.minimize_inner if which == "inner" else exploration.minimize_outer
+    minimize = (
+        exploration.minimize_inner if which == "inner" else exploration.minimize_outer
+    )
     c0, _ = minimize(w, q=q, eq={"S_off": x})
     c1, _ = minimize(w, q=q, eq={"S_off": x + dx})
     if c0 is None or c1 is None:
@@ -341,7 +410,9 @@ def _edge_slope(exploration, q, x, dx, which):
 def break_even(exploration, q, x_a, x_b, which="inner"):
     """xi at which the cheapest designs with S_off = x_a and x_b cost the same (spec 7a)"""
     w = exploration.weights()
-    minimize = exploration.minimize_inner if which == "inner" else exploration.minimize_outer
+    minimize = (
+        exploration.minimize_inner if which == "inner" else exploration.minimize_outer
+    )
     c_a, _ = minimize(w, q=q, eq={"S_off": x_a})
     c_b, _ = minimize(w, q=q, eq={"S_off": x_b})
     if c_a is None or c_b is None:
@@ -356,7 +427,9 @@ def xi_first_sat(exploration, q, which="inner", rel_dx=0.05):
     """
     e = np.zeros(len(exploration.names))
     e[exploration.index["S_off"]] = 1.0
-    minimize = exploration.minimize_inner if which == "inner" else exploration.minimize_outer
+    minimize = (
+        exploration.minimize_inner if which == "inner" else exploration.minimize_outer
+    )
     x_min, _ = minimize(e, q=q)
     x_max, _ = minimize(-e, q=q)
     x_max = -x_max
@@ -364,8 +437,11 @@ def xi_first_sat(exploration, q, which="inner", rel_dx=0.05):
     slope_first = _edge_slope(exploration, q, x_min, dx, which)
     slope_sat = _edge_slope(exploration, q, x_max - dx, dx, which)
     return {
-        "x_min": x_min, "x_max": x_max,
-        "xi_first": None if slope_first is None else 1 - slope_first / exploration.a_off,
+        "x_min": x_min,
+        "x_max": x_max,
+        "xi_first": (
+            None if slope_first is None else 1 - slope_first / exploration.a_off
+        ),
         "xi_sat": None if slope_sat is None else 1 - slope_sat / exploration.a_off,
     }
 
@@ -381,12 +457,25 @@ def offshore_vs_markup(exploration, q, xi_grid, margin=None):
     for xi in xi_grid:
         r = reprice(exploration, q, xi=xi)
         lo, hi = near_optimal_range(exploration, q, "S_off", xi=xi, margin=margin)
-        lo_o, hi_o = near_optimal_range(exploration, q, "S_off", xi=xi, margin=margin, which="outer")
-        rows.append({"xi": xi, "S_off_inner": r["inner"]["S_off"], "S_off_outer": r["outer"]["S_off"],
-                     "S_off_range_lo": lo, "S_off_range_hi": hi,
-                     "S_off_range_outer_lo": lo_o, "S_off_range_outer_hi": hi_o,
-                     "LB": r["LB"], "UB": r["UB"], "cap_binding": r["cap_binding"],
-                     "rule1": r["rule1"].get("holds"), "exact_flag": r["exact_flag"]})
+        lo_o, hi_o = near_optimal_range(
+            exploration, q, "S_off", xi=xi, margin=margin, which="outer"
+        )
+        rows.append(
+            {
+                "xi": xi,
+                "S_off_inner": r["inner"]["S_off"],
+                "S_off_outer": r["outer"]["S_off"],
+                "S_off_range_lo": lo,
+                "S_off_range_hi": hi,
+                "S_off_range_outer_lo": lo_o,
+                "S_off_range_outer_hi": hi_o,
+                "LB": r["LB"],
+                "UB": r["UB"],
+                "cap_binding": r["cap_binding"],
+                "rule1": r["rule1"].get("holds"),
+                "exact_flag": r["exact_flag"],
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -400,12 +489,23 @@ def dac_cost_scan(exploration, q, kappa_grid, margin=None, rel_threshold=0.01):
     rows = []
     for kappa in kappa_grid:
         r = reprice(exploration, q, kappa=kappa)
-        cu_lo, cu_hi = near_optimal_range(exploration, q, "Cu", kappa=kappa, margin=margin)
-        rows.append({"kappa": kappa, "S_dac": r["inner"]["S_on"] + r["inner"]["S_off"],
-                     "S_dac_outer": r["outer"]["S_on"] + r["outer"]["S_off"],
-                     "Cu": r["inner"]["Cu"], "Cu_lo": cu_lo, "Cu_hi": cu_hi,
-                     "LB": r["LB"], "UB": r["UB"], "cap_binding": r["cap_binding"],
-                     "exact_flag": r["exact_flag"]})
+        cu_lo, cu_hi = near_optimal_range(
+            exploration, q, "Cu", kappa=kappa, margin=margin
+        )
+        rows.append(
+            {
+                "kappa": kappa,
+                "S_dac": r["inner"]["S_on"] + r["inner"]["S_off"],
+                "S_dac_outer": r["outer"]["S_on"] + r["outer"]["S_off"],
+                "Cu": r["inner"]["Cu"],
+                "Cu_lo": cu_lo,
+                "Cu_hi": cu_hi,
+                "LB": r["LB"],
+                "UB": r["UB"],
+                "cap_binding": r["cap_binding"],
+                "exact_flag": r["exact_flag"],
+            }
+        )
     df = pd.DataFrame(rows)
     base = reprice(exploration, q)
     s_base = base["inner"]["S_on"] + base["inner"]["S_off"]

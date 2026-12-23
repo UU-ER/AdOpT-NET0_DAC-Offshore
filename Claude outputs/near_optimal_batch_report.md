@@ -38,19 +38,21 @@ Branch `near-optimal-batch` (from `near-optimal-repricing` at `1643c82f`). pyoNe
 |---|---|
 | `1643c82f` | (on `near-optimal-repricing`) working state before this work: old reports, explainer, helper modules |
 | `a62a365f` | package_version API, `--cap target`, batch ORACLE with worker pool, question queue, support-value floor, analysis script, tests; old reports removed |
-| this commit | reports and figures |
+| `25395e0b` | reports and figures |
+| `f668f7d4`, `faa6afd2` | wrapper refactored; helpers and ORACLE safeguards in `adopt_net0/wrappers/near_optimal_utilities.py` |
+| later | DAC near-optimal tools moved into the package `dac_offshore/near_optimal/`; main script reduced to the command line |
 
-**Files:**
+**Files** (paths after the cleanup; the package `dac_offshore/near_optimal/` holds `costs`, `caps`, `variables`, `model_setup`, `checks`, `methods`, `workers`, `exploration` and `repricing`, see its `__init__.py`):
 - `adopt_net0/wrappers/near_optimal.py`
   - New pyoNearOpt API: `approximation(use_bigM=…, lp_solver=…)`.
   - The explorer now also works on an unsolved model (`y_optimum` is NaN), which the worker processes need.
   - New `floor_support_values`: support values are raised to max d·z of the known points, and every correction is saved as `support_corrections`.
-- `dac_offshore/near_optimal_costs.py`: `FlatCostCap` (C ≤ C_ref + (1 + ε)·ΔC*(q), same interface as `RisingCostCap`) and `cost_cap_from_dict`.
-- `dac_offshore/near_optimal_workers.py` (new): `SupportPool`.
+- `dac_offshore/near_optimal/caps.py`: `FlatCostCap` (C ≤ C_ref + (1 + ε)·ΔC*(q), same interface as `RisingCostCap`) and `cost_cap_from_dict`.
+- `dac_offshore/near_optimal/workers.py` (new): `SupportPool`.
   - k spawn processes, each building its own model and `NearOptimalExplorer` with the same region (positive emission limit, Q ≥ q, cap).
   - `batch_support_function` solves k directions in parallel and records the points in the main explorer.
-- `dac_offshore/near_optimal_repricing.py`: re-pricing without a Q axis (Q ≥ q holds for every design of a one-target exploration).
-- `main_dac_offshore_explore_near_optimal.py`:
+- `dac_offshore/near_optimal/repricing.py`: re-pricing without a Q axis (Q ≥ q holds for every design of a one-target exploration).
+- `main_dac_offshore_explore_near_optimal.py` (command line; the code is in `dac_offshore/near_optimal/exploration.py` and `methods.py`):
   - `--cap target --q_mt`: flat cap, 5 axes (NPV, S_on, S_off, K_pipe, Cu).
   - `--epsilon_rule on|on_offmax`: ε = 1.5 × the all-onshore gap, or 1.5 × the larger of that gap and the d_offmax gap.
   - `--method oracle|batch`, with `--workers`, `--worker_threads`, `--batch_size`.

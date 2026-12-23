@@ -26,7 +26,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 import main_dac_offshore_repricing_analysis as old
-from dac_offshore import near_optimal_repricing as rp
+from dac_offshore.near_optimal import repricing as rp
 from dac_offshore.global_vars import SAVE_PATHS
 
 FIGS = Path("Claude outputs") / "near_optimal_batch_figs"

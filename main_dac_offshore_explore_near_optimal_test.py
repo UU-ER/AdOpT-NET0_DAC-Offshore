@@ -18,13 +18,9 @@ from dac_offshore.model_api import ModelApi
 from dac_offshore import typical_days as td
 from dac_offshore.runs import add_run_arguments, job_run
 from dac_offshore.global_vars import *
-from main_dac_offshore_explore_near_optimal import (
-    SCENARIO,
-    add_arguments,
-    build_model,
-    run_exploration,
-    run_settings,
-)
+from dac_offshore.near_optimal.exploration import run_exploration_fixed
+from dac_offshore.near_optimal.model_setup import SCENARIO, build_model
+from main_dac_offshore_explore_near_optimal import add_arguments, run_settings
 
 NODES = ["DE1"]
 # electricity imports at the node (constant over time)
@@ -69,7 +65,7 @@ def main(args):
                      **test_settings)
     build_model(m_api, args.typical_days, args.td_method, args.extreme_periods)
     td.check_baseline_sequence(m_api, run_root)
-    run_exploration(m_api, args, run_root, EXPLORATION_VARIABLES)
+    run_exploration_fixed(m_api, args, run_root, EXPLORATION_VARIABLES)
 
 
 if __name__ == "__main__":

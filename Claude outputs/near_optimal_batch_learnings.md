@@ -164,7 +164,7 @@ The learnings of the ORACLE work (L1–L24) are in the history of `near-optimal-
 - **Confidence:** high.
 
 ### B11: The worker processes need a model, but not its solution
-- **When / where:** 2026-12-23, `near_optimal_workers.py`.
+- **When / where:** 2026-12-23, `dac_offshore/near_optimal/workers.py`.
 - **Category:** code.
 - **What happened:**
   - `NearOptimalExplorer` evaluated the exploration variables at the optimum and raised on an unsolved model.

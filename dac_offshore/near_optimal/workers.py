@@ -11,6 +11,7 @@ The model is built by a function given by its import path ("module:function", ca
 with builder_kwargs in the worker; it must return a constructed ModelApi), so that the
 workers do not depend on how the main script reads the data.
 """
+
 import importlib
 import logging
 import multiprocessing
@@ -27,25 +28,33 @@ def _init_worker(builder, builder_kwargs, setup):
     global _EXPLORER
     logging.basicConfig(level=logging.WARNING)
     from adopt_net0.wrappers import NearOptimalExplorer
-    from dac_offshore import near_optimal_costs as nc
-    import main_dac_offshore_explore_near_optimal as explore_script
+
+    from .caps import cost_cap_from_dict
+    from .costs import model_of
+    from .model_setup import set_emission_constraints
+    from .variables import EXPLORATION_TERMS
 
     module, function = builder.split(":")
     m_api = getattr(importlib.import_module(module), function)(**builder_kwargs)
     hub = m_api.model
-    model = nc.model_of(hub)
-    explore_script.set_emission_constraints(model, setup["pos_limit"], setup["q"])
-    cap = nc.cost_cap_from_dict(setup["cap"])
-    variables = {name: explore_script.EXPLORATION_TERMS[name] for name in setup["names"]}
+    set_emission_constraints(model_of(hub), setup["pos_limit"], setup["q"])
+    cap = cost_cap_from_dict(setup["cap"])
+    variables = {name: EXPLORATION_TERMS[name] for name in setup["names"]}
     _EXPLORER = NearOptimalExplorer(
-        hub, variables, epsilon=cap.epsilon, cost_optimum=setup["cost_optimum"], cost_limit=cap,
+        hub,
+        variables,
+        epsilon=cap.epsilon,
+        cost_optimum=setup["cost_optimum"],
+        cost_limit=cap,
         solver_options=setup.get("solver_options"),
     )
 
 
 def _support(task):
     direction, lo, hi = task
-    if _EXPLORER.lo is None or not (np.array_equal(_EXPLORER.lo, lo) and np.array_equal(_EXPLORER.hi, hi)):
+    if _EXPLORER.lo is None or not (
+        np.array_equal(_EXPLORER.lo, lo) and np.array_equal(_EXPLORER.hi, hi)
+    ):
         _EXPLORER.set_bounds(lo, hi)
     start = time.time()
     z, value = _EXPLORER.support_function(direction)
@@ -70,7 +79,8 @@ class SupportPool:
         self.solve_times = []  # per solve, s
         self.batch_times = []  # wall-clock per batch, s
         self.pool = multiprocessing.get_context("spawn").Pool(
-            workers, initializer=_init_worker, initargs=(builder, builder_kwargs, setup))
+            workers, initializer=_init_worker, initargs=(builder, builder_kwargs, setup)
+        )
 
     def attach(self, explorer):
         self.explorer = explorer
@@ -88,9 +98,13 @@ class SupportPool:
             values.append(value)
             explorer.record(y)
             self.solve_times.append(solve_time)
-        values = explorer.floor_support_values(np.array([t[0] for t in tasks]), np.array(points), values)
-        log_msg = (f"Batch of {len(tasks)} support solves in {self.batch_times[-1]:.1f} s "
-                   f"(sum of solve times {sum(r[3] for r in results):.1f} s)")
+        values = explorer.floor_support_values(
+            np.array([t[0] for t in tasks]), np.array(points), values
+        )
+        log_msg = (
+            f"Batch of {len(tasks)} support solves in {self.batch_times[-1]:.1f} s "
+            f"(sum of solve times {sum(r[3] for r in results):.1f} s)"
+        )
         print(log_msg)
         log.info(log_msg)
         return np.array(points), values
