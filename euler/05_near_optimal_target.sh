@@ -4,9 +4,13 @@
 # cost). From the repository folder:
 #   sbatch euler/05_near_optimal_target.sh [climate year] [number of typical days]
 #   e.g. sbatch euler/05_near_optimal_target.sh 2009 20
-# Needs the baseline of 01_baseline.sh with the same number of typical days (the latest
-# such run in runs.csv, or add --baseline_run Run_<n> below):
+# Needs a baseline with the same typical days: the latest run of 01_baseline.sh in runs.csv,
+# or a given run folder in the results folder (e.g. an older baseline run, see status.md):
 #   sbatch --dependency=afterok:<job id of 01> euler/05_near_optimal_target.sh 2009 20
+#   BASELINE_RUN=2040_1_M1_Extreme_20 sbatch euler/05_near_optimal_target.sh 2009 20
+# The baseline folder needs baseline_emissions_cy<year>.json and <year>/No_DAC with the
+# baseline solve (optimization_results.h5, Summary.xlsx). The typical days are checked
+# against it: the job stops if they differ.
 # All targets go to one new run Run_<n>, in
 # Run_<n>/<climate year>/DAC/near_optimal_target<q>Mt_eps<epsilon>_batch_tol<tol>.
 #
@@ -39,6 +43,7 @@ MAIN_THREADS=4
 WORKER_THREADS=4
 WORKERS=$(( (SLURM_CPUS_PER_TASK - MAIN_THREADS) / WORKER_THREADS ))
 Q_MT=${TARGETS_MT[$SLURM_ARRAY_TASK_ID]}
+BASELINE_ARG=${BASELINE_RUN:+--baseline_run ${BASELINE_RUN}}
 
 module load stack/2024-06
 module load gcc/12.2.0
@@ -55,4 +60,4 @@ python main_dac_offshore_explore_near_optimal.py --run_on euler \
     --method batch --workers ${WORKERS} --batch_size ${WORKERS} \
     --threads ${MAIN_THREADS} --worker_threads ${WORKER_THREADS} \
     --queue default --tolerance 0.05 --max_iterations 200 \
-    --solver_options '{"Crossover": -1}'
+    --solver_options '{"Crossover": -1}' ${BASELINE_ARG}

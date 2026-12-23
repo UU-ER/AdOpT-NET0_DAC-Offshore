@@ -56,28 +56,42 @@ model code, if the Euler input data had the wind fixes.
 
 ## Next steps
 
-The old runs cannot be used as the baseline of the new scripts: these look for a baseline
-run in `runs.csv` (with `Run_<n>/baseline_emissions_cy<year>.json` and the typical-day
-sequence for `check_baseline_sequence`). So the next steps are:
+The old 20-typical-day baseline can be reused as the baseline of the near-optimal runs
+(`--baseline_run`): it has the baseline solve with its typical-day sequence and
+`Summary.xlsx`, and the baseline emissions are those of `emission_data`. The new scripts
+find a baseline in `runs.csv` only for runs of the new structure, so it is given by name.
+The job checks that it builds the same typical days and stops otherwise. So the next steps
+are:
 
 1. **Setup on Euler:** `git pull`, then `bash euler/00_setup.sh` (installs pyoNearOpt at
    `fdfc614`; needs SSH access to the private repository).
 2. **Input data:** `python main_dac_offshore_create_input_data.py` (in the venv), once, and
    again after any change to the clean data. This also makes sure that the wind fixes are
    in the input data, so the date check above is not needed.
-3. **Baseline with 20 typical days in the new run structure:** `sbatch euler/01_baseline.sh 20`
-   (3 tasks, short). Its baseline emissions should equal
-   `emission_data/baseline_emissions_test_False_cy<year>_M1_Extreme_20.json`: a check that
-   code and data are the same as in the old runs.
+3. **Baseline: reuse `2040_1_M1_Extreme_20`.** Scratch is purged after two weeks, so upload
+   the baseline folder of the climate year and add its emissions file (from a shell with
+   access to `A:` and Euler, e.g. WSL or Git Bash):
+   ```
+   R=/cluster/scratch/jwiegner/AdOpT_DAC-Offshore/results/2040_1_M1_Extreme_20
+   ssh euler "mkdir -p $R/2009"
+   scp -r "/a/ResearchData/DAC offshore/runs/20261127-results/results/2040_1_M1_Extreme_20/2009/No_DAC" euler:$R/2009/
+   scp dac_offshore/emission_data/baseline_emissions_test_False_cy2009_M1_Extreme_20.json euler:$R/baseline_emissions_cy2009.json
+   ```
+   (18 MB; `euler` is your SSH host, e.g. `jwiegner@euler.ethz.ch`.) Only if the typical-day check of the pilot fails (`Typical days differ from the
+   baseline run`): run a new baseline with `sbatch euler/01_baseline.sh 20` and leave out
+   `BASELINE_RUN` below.
 4. **Pilot of the near-optimal exploration, one target:**
-   `sbatch --dependency=afterok:<job id> --array=0 euler/05_near_optimal_target.sh 2009 20`
+   `BASELINE_RUN=2040_1_M1_Extreme_20 sbatch --array=0 euler/05_near_optimal_target.sh 2009 20`
    (2 Mt, climate year 2009, 20 typical days, 4 workers). Check time and memory with
    `sacct -j <job id> --format=JobID,Elapsed,MaxRSS`, and the run: `stop_reason`,
-   `support_corrections`, `epsilon_gaps` in `exploration_info.json`.
-5. **The other targets** (4, 6, 8 Mt): `--array=1-3`, with 8 workers
+   `support_corrections`, `epsilon_gaps` in `exploration_info.json`. The log also says
+   whether the baseline design costs the same as in the old baseline run (warning
+   `Baseline cost in the DAC model differs from the baseline run` if not): a check that code
+   and input data are those of the old runs.
+5. **The other targets** (4, 6, 8 Mt): `--array=1-3`, with the same `BASELINE_RUN`, with 8 workers
    (`--cpus-per-task=36`) if the memory of the pilot allows.
 6. **Analysis:** download, compute the certified distance, re-price (ξ, π, κ).
    Afterwards climate years 1995 and 2008 as a sensitivity.
 
 The typical-day settings of the jobs (method 1, extreme periods on) match the old
-`M1_Extreme` runs, so the new baseline is directly comparable to `2040_1_M1_Extreme_20`.
+`M1_Extreme` runs, as needed for reusing `2040_1_M1_Extreme_20`.
