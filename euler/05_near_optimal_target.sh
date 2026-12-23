@@ -2,12 +2,12 @@
 # Near-optimal exploration at one capture target per array task (--cap target), with batch
 # ORACLE and parallel support solves, for re-pricing (offshore markup, pipeline and DAC
 # cost). From the repository folder:
-#   sbatch euler/05_near_optimal_target.sh [climate year] [number of typical days]
+#   sbatch euler/05_near_optimal_target.sh [climate year] [number of typical days] [baseline run]
 #   e.g. sbatch euler/05_near_optimal_target.sh 2009 20
 # Needs a baseline with the same typical days: the latest run of 01_baseline.sh in runs.csv,
 # or a given run folder in the results folder (e.g. an older baseline run, see status.md):
 #   sbatch --dependency=afterok:<job id of 01> euler/05_near_optimal_target.sh 2009 20
-#   BASELINE_RUN=2040_1_M1_Extreme_20 sbatch euler/05_near_optimal_target.sh 2009 20
+#   sbatch euler/05_near_optimal_target.sh 2009 20 2040_1_M1_Extreme_20
 # The baseline folder needs baseline_emissions_cy<year>.json and <year>/No_DAC with the
 # baseline solve (optimization_results.h5, Summary.xlsx). The typical days are checked
 # against it: the job stops if they differ.
@@ -43,6 +43,7 @@ MAIN_THREADS=4
 WORKER_THREADS=4
 WORKERS=$(( (SLURM_CPUS_PER_TASK - MAIN_THREADS) / WORKER_THREADS ))
 Q_MT=${TARGETS_MT[$SLURM_ARRAY_TASK_ID]}
+BASELINE_RUN=${3:-}  # empty: the latest matching baseline run in runs.csv
 BASELINE_ARG=${BASELINE_RUN:+--baseline_run ${BASELINE_RUN}}
 
 module load stack/2024-06
@@ -53,7 +54,7 @@ module load gurobi/13.0.0
 source /cluster/home/jwiegner/AdOpT-NET0_DAC-Offshore/.venv/bin/activate
 cd /cluster/home/jwiegner/AdOpT-NET0_DAC-Offshore
 
-echo "Target ${Q_MT} Mt/yr, climate year ${CLIMATE_YEAR}, ${TYPICAL_DAYS} typical days, ${WORKERS} workers"
+echo "Target ${Q_MT} Mt/yr, climate year ${CLIMATE_YEAR}, ${TYPICAL_DAYS} typical days, ${WORKERS} workers, baseline run: ${BASELINE_RUN:-latest in runs.csv}"
 python main_dac_offshore_explore_near_optimal.py --run_on euler \
     --climate_year ${CLIMATE_YEAR} --typical_days ${TYPICAL_DAYS} \
     --cap target --q_mt ${Q_MT} --epsilon_rule on \

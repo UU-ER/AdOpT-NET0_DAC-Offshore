@@ -90,5 +90,5 @@ Full resolution, 10 and 40 typical days are not rerun.
 
 The typical-day settings of the jobs (method 1, extreme periods on) are those of the old
 `M1_Extreme` runs, so the reruns are directly comparable with `2040_1_M1_Extreme_20`. The old
-baseline could also be reused without a rerun (`BASELINE_RUN=2040_1_M1_Extreme_20`, see the
-comments in `euler/05_near_optimal_target.sh`).
+baseline could also be reused without a rerun (third argument of `euler/05_near_optimal_target.sh`:
+`sbatch --array=0 euler/05_near_optimal_target.sh 2009 20 2040_1_M1_Extreme_20`).
