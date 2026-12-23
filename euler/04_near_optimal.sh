@@ -7,6 +7,8 @@
 # (the latest such run in runs.csv, or add --baseline_run Run_<n> below):
 #   sbatch --dependency=afterok:<job id of 01> euler/04_near_optimal.sh 1995 20
 # Results go to near_optimal_eps<epsilon>_oracle in Run_<n>/<climate year>/DAC of a new run.
+# This is the exploration around the No_DAC baseline design (--cap fixed). For re-pricing
+# (offshore markup, pipeline and DAC cost) at given capture targets use 05_near_optimal_target.sh.
 #SBATCH --job-name=dac_near_optimal
 #SBATCH --time=24:00:00
 #SBATCH --ntasks=1

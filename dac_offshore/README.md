@@ -41,7 +41,7 @@ with typical days, the typical days) of a baseline run:
 |---|---|
 | Baseline (No_DAC) | `main_dac_offshore_run_baseline_emissions.py` |
 | Cost at emission targets | `main_dac_offshore_run_emission_target.py` |
-| Near-optimal exploration (typical days only) | `main_dac_offshore_explore_near_optimal.py --climate_year 1995` |
+| Near-optimal exploration (typical days only) | `main_dac_offshore_explore_near_optimal.py` (see `near_optimal/README.md`) |
 
 Common arguments: `--run_on local|euler`, `--task_id <i>` (one task of `TASKS`, default:
 all), `--run`, `--baseline_run`, and the typical days (`dac_offshore/typical_days.py`):
@@ -60,12 +60,14 @@ full-resolution baseline.
 
 ## Euler
 
-Job scripts in `euler/` (see the comments at the top of each), e.g.:
+Set up (or update) the environment once, on a login node: `bash euler/00_setup.sh`. Job
+scripts in `euler/` (see the comments at the top of each), e.g.:
 
 ```
 sbatch euler/01_baseline.sh 20          # typical days; without the number: full resolution
 sbatch --dependency=afterok:<job id> euler/03_emission_target.sh 20
 sbatch --dependency=afterok:<job id> euler/04_near_optimal.sh 1995 20 0.2
+sbatch --dependency=afterok:<job id> euler/05_near_optimal_target.sh 2009 20
 ```
 
 The resources in `01_baseline.sh` and `03_emission_target.sh` are for full resolution; for
@@ -77,11 +79,10 @@ call in the job script.
 
 ## Near-optimal exploration
 
-`main_dac_offshore_explore_near_optimal.py` solves the baseline design in the DAC model
-(the optimum) and explores the region with cost `<= (1 + epsilon) * optimum` over
-`EXPLORATION_VARIABLES` (ORACLE or probabilistic, `--method`). Results are in
-`Run_<n>/<climate year>/DAC/near_optimal_eps<epsilon>_<method>/` (`points.csv`,
-`approximation.npz`, `exploration_info.json`).
+`main_dac_offshore_explore_near_optimal.py` has three explorations (`--cap`): around the
+baseline design (`fixed`, the default), over a range of capture targets (`rising`) and at
+one capture target (`target`, for re-pricing), with ORACLE or batch ORACLE (`--method`).
+Setup, recommended settings and outputs: [`near_optimal/README.md`](near_optimal/README.md).
 
 ### Small test
 

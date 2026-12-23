@@ -1,0 +1,53 @@
+#!/bin/bash
+# Near-optimal exploration at one capture target per array task (--cap target), with batch
+# ORACLE and parallel support solves, for re-pricing (offshore markup, pipeline and DAC
+# cost). From the repository folder:
+#   sbatch euler/05_near_optimal_target.sh [climate year] [number of typical days]
+#   e.g. sbatch euler/05_near_optimal_target.sh 2009 20
+# Needs the baseline of 01_baseline.sh with the same number of typical days (the latest
+# such run in runs.csv, or add --baseline_run Run_<n> below):
+#   sbatch --dependency=afterok:<job id of 01> euler/05_near_optimal_target.sh 2009 20
+# All targets go to one new run Run_<n>, in
+# Run_<n>/<climate year>/DAC/near_optimal_target<q>Mt_eps<epsilon>_batch_tol<tol>.
+#
+# Targets: TARGETS_MT below (one array task each, --array=0-<number of targets - 1>).
+# Processes: 1 main process (MAIN_THREADS gurobi threads) and WORKERS worker processes
+# (WORKER_THREADS each), each with its own copy of the model. WORKERS follows from
+# --cpus-per-task: (cpus - MAIN_THREADS) / WORKER_THREADS, e.g. 20 cpus -> 4 workers,
+# 36 cpus -> 8 workers. Memory: about (1 + WORKERS) x the memory of one emission-target
+# run with the same typical days (sacct -j <job id> --format=MaxRSS), plus 30 %.
+# The defaults below assume about 30 GB per model copy with 20 typical days: check this
+# with a pilot run of one target first (sbatch --array=0 ...).
+#SBATCH --job-name=dac_near_optimal_target
+#SBATCH --array=0-3
+#SBATCH --time=24:00:00
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=20
+#SBATCH --mem-per-cpu=8G
+#SBATCH --output=logs/%x_%A_%a.out
+#SBATCH --error=logs/%x_%A_%a.err
+
+CLIMATE_YEAR=${1:-2009}
+TYPICAL_DAYS=${2:-20}
+TARGETS_MT=(2 4 6 8)  # NEGATIVE_EMMISSIONS_MT in dac_offshore/global_vars.py
+MAIN_THREADS=4
+WORKER_THREADS=4
+WORKERS=$(( (SLURM_CPUS_PER_TASK - MAIN_THREADS) / WORKER_THREADS ))
+Q_MT=${TARGETS_MT[$SLURM_ARRAY_TASK_ID]}
+
+module load stack/2024-06
+module load gcc/12.2.0
+module load python/3.12.8
+module load gurobi/13.0.0
+
+source /cluster/home/jwiegner/AdOpT-NET0_DAC-Offshore/.venv/bin/activate
+cd /cluster/home/jwiegner/AdOpT-NET0_DAC-Offshore
+
+echo "Target ${Q_MT} Mt/yr, climate year ${CLIMATE_YEAR}, ${TYPICAL_DAYS} typical days, ${WORKERS} workers"
+python main_dac_offshore_explore_near_optimal.py --run_on euler \
+    --climate_year ${CLIMATE_YEAR} --typical_days ${TYPICAL_DAYS} \
+    --cap target --q_mt ${Q_MT} --epsilon_rule on \
+    --method batch --workers ${WORKERS} --batch_size ${WORKERS} \
+    --threads ${MAIN_THREADS} --worker_threads ${WORKER_THREADS} \
+    --queue default --tolerance 0.05 --max_iterations 200 \
+    --solver_options '{"Crossover": -1}'
