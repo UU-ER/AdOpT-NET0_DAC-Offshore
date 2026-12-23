@@ -1,6 +1,9 @@
 import numpy as np, matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from pathlib import Path
+
+OUT = Path(__file__).parent  # the figures are saved next to this script
 
 BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
 INK, INK2, GRID = "#191919", "#666666", "#e6e6e6"
@@ -40,7 +43,7 @@ ax.set_ylabel("System cost after re-pricing (bn €/yr)")
 ax.set_title("Each design is a straight line in ξ; the optimum is the lower envelope (grey)",
              loc="left", fontsize=10.5, color=INK)
 fig.subplots_adjust(right=0.8, bottom=0.14)
-note(fig); fig.savefig("/home/claude/figs/fig1_cost_lines.png"); plt.close(fig)
+note(fig); fig.savefig(OUT / "fig1_cost_lines.png"); plt.close(fig)
 
 # ---------------- stylised lower edge C1(x): piecewise linear (LP)
 a = 0.10                       # bn€/yr per Mt offshore capacity (K_mark = a x)
@@ -103,7 +106,7 @@ ax.set_xlabel("Offshore markup ξ")
 ax.set_ylabel("Optimal offshore capacity (Mt CO₂/yr)")
 ax.set_title("c) Offshore capacity against markup", loc="left", fontsize=10.5)
 fig.tight_layout(rect=(0, 0.03, 1, 1))
-note(fig); fig.savefig("/home/claude/figs/fig2_read_off.png"); plt.close(fig)
+note(fig); fig.savefig(OUT / "fig2_read_off.png"); plt.close(fig)
 
 # ---------------- Fig 3: rule 1 for xi < 1 (d_offmax in / out of the region)
 slopes3 = np.array([-0.05, -0.03, -0.01, 0.01, 0.03, 0.06, 0.08])
@@ -133,7 +136,7 @@ for ax, cap, title, ok in [(axs[0], 4.15, "a) Wide ε: d_on and d_offmax inside 
 axs[0].set_ylabel("System cost at parity (bn €/yr)")
 axs[0].set_ylim(3.78, 4.18)
 fig.tight_layout(rect=(0, 0.03, 1, 1))
-note(fig); fig.savefig("/home/claude/figs/fig3_rule1_offmax.png"); plt.close(fig)
+note(fig); fig.savefig(OUT / "fig3_rule1_offmax.png"); plt.close(fig)
 
 # ---------------- Fig 4: rising cost cap over targets
 Q = np.linspace(5, 25, 200)
@@ -156,7 +159,7 @@ ax.set_ylabel("DAC-related cost above C_ref (bn €/yr)")
 ax.set_title("A linear cap above the convex optimum: every target gets a window ≥ ε",
              loc="left", fontsize=10.5)
 fig.subplots_adjust(right=0.78, bottom=0.14)
-note(fig); fig.savefig("/home/claude/figs/fig5_cost_cap.png"); plt.close(fig)
+note(fig); fig.savefig(OUT / "fig5_cost_cap.png"); plt.close(fig)
 
 # ---------------- Fig 5: DAC cost and curtailment
 k = np.linspace(0.3, 1.0, 300)
@@ -177,5 +180,5 @@ for ax, y, ylab, ttl in [(axs[0], over, "DAC capacity / baseload minimum", "a) D
 axs[0].text(0.425, 1.05, "cost cap binds:\nuse direct runs", ha="center", fontsize=8.5, color=INK2)
 axs[0].text(0.8, 1.25, "exact from the region\n(rule 3 holds)", ha="center", fontsize=8.5, color=INK2)
 fig.tight_layout(rect=(0, 0.03, 1, 1))
-note(fig); fig.savefig("/home/claude/figs/fig4_dac_cost.png"); plt.close(fig)
+note(fig); fig.savefig(OUT / "fig4_dac_cost.png"); plt.close(fig)
 print("ok", C1)

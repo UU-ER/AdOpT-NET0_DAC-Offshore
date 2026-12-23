@@ -177,7 +177,7 @@ What we learn:
 
 This is the general rule of section 6.
 
-![Figure 1: cost of designs A, B and C as straight lines in ξ](figs/fig1_cost_lines.png)
+![Figure 1: cost of designs A, B and C as straight lines in ξ](Claude%20outputs/figs/fig1_cost_lines.png)
 
 *Figure 1. Each design's cost is a straight line in ξ, with slope K_mark. The optimum at any ξ is the lowest line (grey envelope). Reading the envelope from left to right gives the switch points without any new model runs.*
 
@@ -277,7 +277,7 @@ Project the near-optimal region onto two axes: **offshore DAC capacity x** and *
 
 In an LP, this edge is **piecewise linear**: each kink is roughly one more offshore node (or pipeline, or grid link) coming in.
 
-![Figure 2: lower edge, re-priced edge, and offshore capacity against markup](figs/fig2_read_off.png)
+![Figure 2: lower edge, re-priced edge, and offshore capacity against markup](Claude%20outputs/figs/fig2_read_off.png)
 
 *Figure 2. (a) The region in the cost / offshore-capacity plane; its lower edge C₁(x) is all we need. A flat bottom means siting hardly matters at parity. (b) Re-pricing tilts the edge: adding (ξ − 1)·K_mark(x) rotates it upwards for ξ > 1 and downwards for ξ < 1; the optimum (dot) moves accordingly. (c) The result over all ξ: a staircase from the maximum offshore capacity (below ξ_sat) to zero (above ξ_first). The shaded band shows the designs within a small cost margin, i.e. how much freedom of choice is left at each ξ.*
 
@@ -331,7 +331,7 @@ When offshore gets cheaper, the winner moves to designs with **more** offshore D
 3. Do this at Q_min, Q_max and one target in between (the check is per target, see section 11).
 4. If hi(S_off) < S_off,max(Q): the extra cost of the most offshore-heavy design is C_offmax(Q) − C\*(Q). Choose ε at least that large (relative to ΔC\*(Q)), or rely on rule 3 for each ξ.
 
-![Figure 3: the most offshore-heavy design inside or outside the region](figs/fig3_rule1_offmax.png)
+![Figure 3: the most offshore-heavy design inside or outside the region](Claude%20outputs/figs/fig3_rule1_offmax.png)
 
 *Figure 3. (a) With a wide enough ε, both extreme designs (d_on and d_offmax) are inside the region, so re-pricing is exact for every ξ, above and below 1. (b) With a narrow ε, d_offmax lies above the cost cap. For very cheap offshore, the region's best design then sits on the cap, short of the true optimum. Rule 3 catches this: the cap is binding, so the result is flagged as conservative.*
 
@@ -375,7 +375,7 @@ What we read off, for each target Q and DAC cost factor κ:
 - **Threshold κ\***: the highest κ at which DAC capacity starts to exceed the baseload minimum and curtailment starts to fall. This is the DAC cost at which using curtailed electricity becomes cost-efficient.
 - **Siting at low DAC cost**: whether cheap DAC moves to onshore or offshore nodes (offshore wind curtailment), combined with ξ if wanted.
 
-![Figure 4: DAC oversizing and curtailment against DAC cost](figs/fig4_dac_cost.png)
+![Figure 4: DAC oversizing and curtailment against DAC cost](Claude%20outputs/figs/fig4_dac_cost.png)
 
 *Figure 4. What the DAC cost analysis would show. Above κ\*, DAC runs at baseload and nothing changes. Below κ\*, DAC is oversized (a) and absorbs curtailed electricity (b). In the grey zone, the re-priced optimum touches the cost cap (rule 3 fails), so values there come from direct runs.*
 
@@ -448,7 +448,7 @@ C(d) ≤ C_ref + (1 + ε) · L(Q(d))
 L(Q) = ΔC*(Q_min) + ( ΔC*(Q_max) − ΔC*(Q_min) ) · (Q − Q_min) / (Q_max − Q_min)
 ```
 
-![Figure 5: rising cost cap over targets](figs/fig5_cost_cap.png)
+![Figure 5: rising cost cap over targets](Claude%20outputs/figs/fig5_cost_cap.png)
 
 *Figure 5. The cost cap rises linearly with the target. Because the optimal cost ΔC\*(Q) is convex, the straight line L(Q) lies on or above it, so the window between the optimum and the cap is at least ε at every target, and wider in the middle.*
 
