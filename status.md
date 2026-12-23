@@ -81,9 +81,8 @@ Full resolution, 10 and 40 typical days are not rerun.
    (2 Mt, climate year 2009, 20 typical days, 4 workers). Check time and memory with
    `sacct -j <job id> --format=JobID,Elapsed,MaxRSS`, and the run: `stop_reason`,
    `support_corrections`, `epsilon_gaps` in `exploration_info.json`. The log also says
-   whether the baseline design costs the same as in the old baseline run (warning
-   `Baseline cost in the DAC model differs from the baseline run` if not): a check that code
-   and input data are those of the old runs.
+   whether the baseline design in the DAC model costs the same as the baseline run (warning
+   `Baseline cost in the DAC model differs from the baseline run` if not).
 5. **The other targets** (4, 6, 8 Mt): `--array=1-3`, with 8 workers
    (`--cpus-per-task=36`) if the memory of the pilot allows.
 6. **Analysis:** download, compute the certified distance, re-price (ξ, π, κ).
