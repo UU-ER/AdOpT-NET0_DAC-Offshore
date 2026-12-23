@@ -16,7 +16,8 @@ set -euo pipefail
 REPO=/cluster/home/jwiegner/AdOpT-NET0_DAC-Offshore
 NEAR_OPTIMAL_TOOLS=${NEAR_OPTIMAL_TOOLS:-$HOME/near_optimal_tools}
 NEAR_OPTIMAL_URL=git@github.com:evrenmturan/near_optimal_tools.git
-NEAR_OPTIMAL_COMMIT=fdfc614  # package_version, 2026-12-13; results were produced with it
+NEAR_OPTIMAL_BRANCH=package_version
+NEAR_OPTIMAL_COMMIT=fdfc614c6d0e696fbe4244cc539449905d9c8d5f  # package_version, 2026-12-13; results were produced with it
 
 module load stack/2024-06
 module load gcc/12.2.0
@@ -39,8 +40,15 @@ python -c "import gurobipy" 2>/dev/null || python -m pip install "gurobipy==13.0
 if [ ! -d ${NEAR_OPTIMAL_TOOLS} ]; then
     git clone ${NEAR_OPTIMAL_URL} ${NEAR_OPTIMAL_TOOLS}
 fi
-git -C ${NEAR_OPTIMAL_TOOLS} fetch --all
-git -C ${NEAR_OPTIMAL_TOOLS} checkout ${NEAR_OPTIMAL_COMMIT}
+# fetch the branch from the repository itself (an existing clone may point to another remote)
+git -C ${NEAR_OPTIMAL_TOOLS} fetch ${NEAR_OPTIMAL_URL} ${NEAR_OPTIMAL_BRANCH}
+if ! git -C ${NEAR_OPTIMAL_TOOLS} cat-file -e "${NEAR_OPTIMAL_COMMIT}^{commit}" 2>/dev/null; then
+    echo "Commit ${NEAR_OPTIMAL_COMMIT} not found in ${NEAR_OPTIMAL_TOOLS} after fetching"
+    echo "${NEAR_OPTIMAL_BRANCH} from ${NEAR_OPTIMAL_URL}. Remotes of the clone:"
+    git -C ${NEAR_OPTIMAL_TOOLS} remote -v
+    exit 1
+fi
+git -C ${NEAR_OPTIMAL_TOOLS} checkout --detach ${NEAR_OPTIMAL_COMMIT}
 python -m pip install -e "${NEAR_OPTIMAL_TOOLS}[bbo]"
 
 mkdir -p logs
