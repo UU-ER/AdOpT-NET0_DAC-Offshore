@@ -4,7 +4,8 @@
 #   bash euler/00_setup.sh
 #
 # - loads the modules of the job scripts and creates .venv (if it does not exist)
-# - installs this repository (AdOpT-NET0 with the DAC offshore code) in editable mode
+# - installs the dependencies of requirements.txt into a new .venv (the code itself is not
+#   installed: the scripts import adopt_net0 and dac_offshore from the repository folder)
 # - installs pyoNearOpt at the pinned commit, with the bbo extra (pypop7, needed by
 #   batch_oracle). The GitHub repository is private: it is cloned with your SSH key to
 #   $NEAR_OPTIMAL_TOOLS (default ~/near_optimal_tools), or an existing clone there is used
@@ -25,10 +26,12 @@ module load gurobi/13.0.0
 cd ${REPO}
 if [ ! -d .venv ]; then
     python -m venv .venv
+    source .venv/bin/activate
+    python -m pip install --upgrade pip
+    python -m pip install -r requirements.txt
+else
+    source .venv/bin/activate
 fi
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -e .
 # gurobi_persistent needs gurobipy; same version as the gurobi module
 python -c "import gurobipy" 2>/dev/null || python -m pip install "gurobipy==13.0.*"
 

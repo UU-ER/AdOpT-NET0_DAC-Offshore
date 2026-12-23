@@ -21,13 +21,14 @@ node:
 bash euler/00_setup.sh
 ```
 
-This creates `.venv`, installs this repository in editable mode and pyoNearOpt at the
+This creates `.venv` with the dependencies of `requirements.txt` (the code itself is not
+installed: the scripts run from the repository folder) and installs pyoNearOpt at the
 pinned commit `fdfc614` (branch `package_version`) with the `bbo` extra (needed by batch
 ORACLE). The pyoNearOpt repository is private: the script clones it with your SSH key, or
 uses an existing clone in `$NEAR_OPTIMAL_TOOLS` (default `~/near_optimal_tools`).
 
-Locally: `pip install -e .`, then `pip install -e "<near_optimal_tools>[bbo]"` at the same
-commit. A Gurobi licence is needed; batch ORACLE starts one Gurobi process per worker.
+Locally: `pip install -r requirements.txt`, then `pip install -e "<near_optimal_tools>[bbo]"`
+at the same commit. A Gurobi licence is needed; batch ORACLE starts one Gurobi process per worker.
 
 ## Running on Euler
 
