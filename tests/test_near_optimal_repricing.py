@@ -253,7 +253,7 @@ def test_nearest_point_cut_is_valid():
         assert dist > 0
         assert np.all(vertices @ mu <= b + 1e-7)
         assert mu @ np.array(trial) > b - 1e-9  # the trial point is cut off (or on the cut)
-    assert len(explorer.cut_corrections) == 3
+    assert len(explorer.diagnostics["cut_corrections"]) == 3
 
 
 def test_floor_support_values():
@@ -261,10 +261,10 @@ def test_floor_support_values():
     from adopt_net0.wrappers import NearOptimalExplorer
 
     fake = SimpleNamespace(approximation=SimpleNamespace(X=np.array([[1.0, 0.0], [0.0, 1.0]])),
-                           support_corrections=[])
+                           diagnostics={"support_corrections": []})
     directions = np.array([[1.0, 0.0], [0.0, 1.0]])
     points = np.array([[0.999999, 0.0], [0.0, 2.0]])
     values = np.array([0.999999, 2.0])
     out = NearOptimalExplorer.floor_support_values(fake, directions, points, values)
     assert out == pytest.approx([1.0, 2.0])
-    assert fake.support_corrections == [pytest.approx(1e-6)]
+    assert fake.diagnostics["support_corrections"] == [pytest.approx(1e-6)]

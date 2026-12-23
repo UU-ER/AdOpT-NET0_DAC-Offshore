@@ -86,10 +86,9 @@ class SupportPool:
         for z, value, y, solve_time in results:
             points.append(z)
             values.append(value)
-            explorer.records.append(np.asarray(y, dtype=float))
+            explorer.record(y)
             self.solve_times.append(solve_time)
         values = explorer.floor_support_values(np.array([t[0] for t in tasks]), np.array(points), values)
-        explorer._save()
         log_msg = (f"Batch of {len(tasks)} support solves in {self.batch_times[-1]:.1f} s "
                    f"(sum of solve times {sum(r[3] for r in results):.1f} s)")
         print(log_msg)
