@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import linprog
 
-from dac_offshore.near_optimal_costs import RisingCostCap
+from dac_offshore.near_optimal_costs import cost_cap_from_dict
 
 AXES = ("cost", "Q", "S_on", "S_off", "K_pipe", "Cu")
 SOLVER_TOL = 1e-6  # relative tolerance of the LPs (and of the model solves)
@@ -65,7 +65,8 @@ class Exploration:
         points = pd.read_csv(path / "points.csv", index_col=0) if (path / "points.csv").exists() else None
         tolerance = float(npz["tolerance"]) if "tolerance" in npz else info.get("tolerance")
         if "final_max_min_distance" in npz:
-            # not converged: the achieved max. distance is the accuracy
+            # not converged: the achieved max. distance is the accuracy (ORACLE: certified;
+            # batch: largest gap of the sampled directions, not a certificate)
             tolerance = max(tolerance or 0.0, float(npz["final_max_min_distance"]))
         exploration = cls(names=names, X=np.asarray(npz["X"], dtype=float), A=np.asarray(npz["A"], dtype=float),
                           b=np.asarray(npz["b"], dtype=float), offset=offset, scale=scale, info=info,
@@ -87,7 +88,12 @@ class Exploration:
 
     @property
     def cap(self):
-        return RisingCostCap.from_dict(self.info["cap"])
+        return cost_cap_from_dict(self.info["cap"])
+
+    @property
+    def has_q_axis(self):
+        """False for an exploration at one target (Q >= q holds for every design)"""
+        return "Q" in self.index
 
     @property
     def a_on(self):
@@ -139,7 +145,7 @@ class Exploration:
         Y = self.Y
         n = Y.shape[0]
         A_ub, b_ub = [], []
-        if q is not None:
+        if q is not None and self.has_q_axis:
             A_ub.append(-Y[:, self.index["Q"]])
             b_ub.append(-q)
         for weights, value in (ub or []):
@@ -160,7 +166,7 @@ class Exploration:
         n = len(self.names)
         # w @ y = w @ offset + (w * scale) @ z
         A_ub, b_ub = list(self.A), list(self.b)
-        if q is not None:
+        if q is not None and self.has_q_axis:
             row = np.zeros(n)
             row[self.index["Q"]] = -self.scale[self.index["Q"]]
             A_ub.append(row)
@@ -182,7 +188,8 @@ class Exploration:
 
     def cap_slack(self, y):
         """cost cap at Q(y) minus C(y) (> 0: below the cap)"""
-        return float(self.cap.cap(self.value(y, "Q")) - self.value(y, "cost"))
+        q = self.value(y, "Q") if self.has_q_axis else None
+        return float(self.cap.cap(q) - self.value(y, "cost"))
 
 
 def _linprog(c, A_ub, b_ub, A_eq, b_eq, bounds, n):

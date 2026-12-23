@@ -226,6 +226,64 @@ class RisingCostCap:
         return cls(d["C_ref"], d["C_star_min"], d["C_star_max"], d["Q_min"], d["Q_max"], d["epsilon"])
 
 
+class FlatCostCap:
+    """
+    Cost cap of an exploration at one capture target q (Q(d) >= q):
+
+        var_npv <= C_ref + (1 + epsilon) * dC*(q),   dC*(q) = C*(q) - C_ref
+
+    Same interface as RisingCostCap (cap(q) does not depend on q), so that the re-pricing
+    works on both. The cost range of the region is epsilon * dC*(q), which sets the
+    resolution of the cost axis.
+    """
+
+    def __init__(self, c_ref, c_star, q, epsilon):
+        self.c_ref = float(c_ref)
+        self.c_star = float(c_star)
+        self.q = float(q)
+        self.epsilon = float(epsilon)
+
+    @property
+    def dc(self):
+        return self.c_star - self.c_ref
+
+    # names of RisingCostCap, used by the re-pricing (delta, plots)
+    c_star_min = c_star_max = property(lambda self: self.c_star)
+    q_min = q_max = property(lambda self: self.q)
+
+    def cap(self, q=None):
+        """Cost cap (the same at every Q)"""
+        return self.c_ref + (1 + self.epsilon) * self.dc
+
+    def window(self, q, c_star):
+        return (self.cap(q) - c_star) / (c_star - self.c_ref)
+
+    def __call__(self, model):
+        return self.cap()
+
+    def to_dict(self):
+        return {
+            "type": "flat",
+            "formula": "var_npv <= C_ref + (1 + epsilon) * (C*(q) - C_ref), Q >= q",
+            "C_ref": self.c_ref,
+            "C_star": self.c_star,
+            "C_star_min": self.c_star,
+            "C_star_max": self.c_star,
+            "Q": self.q,
+            "epsilon": self.epsilon,
+            "cap": self.cap(),
+        }
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(d["C_ref"], d["C_star"], d["Q"], d["epsilon"])
+
+
+def cost_cap_from_dict(d):
+    """RisingCostCap or FlatCostCap from its to_dict"""
+    return FlatCostCap.from_dict(d) if d.get("type") == "flat" else RisingCostCap.from_dict(d)
+
+
 def choose_epsilon(c_ref, references, factor=1.5):
     """
     epsilon = factor * max over the targets of (C_on - C*) / dC* and (C_offmax - C*) / dC*

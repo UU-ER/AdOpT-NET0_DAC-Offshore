@@ -8,7 +8,7 @@ import numpy as np
 import pyomo.environ as pyo
 import pytest
 
-from dac_offshore.near_optimal_costs import RisingCostCap, choose_epsilon
+from dac_offshore.near_optimal_costs import FlatCostCap, RisingCostCap, choose_epsilon, cost_cap_from_dict
 from dac_offshore.near_optimal_repricing import Exploration, break_even, reprice, xi_first_sat
 
 NAMES = ["NPV", "Negative emissions", "DAC onshore capacity", "DAC offshore capacity",
@@ -192,6 +192,48 @@ def test_unscale_round_trip():
     assert np.allclose(exploration.Y[1], [3.85, 1.0, 0.5, 0.5, 0.0, 0.0])
 
 
+def test_flat_cap_round_trip():
+    cap = FlatCostCap(c_ref=100, c_star=110, q=2, epsilon=0.2)
+    assert cap.cap() == pytest.approx(112) and cap.cap(5) == pytest.approx(112)
+    assert cap.window(2, 110) == pytest.approx(0.2)
+    again = cost_cap_from_dict(cap.to_dict())
+    assert isinstance(again, FlatCostCap) and again.cap() == pytest.approx(112)
+    assert isinstance(cost_cap_from_dict(RisingCostCap(3, 4, 5, 1, 2, 0.5).to_dict()), RisingCostCap)
+
+
+def test_reprice_without_q_axis():
+    """One-target exploration (flat cap, no Q axis): same re-pricing as with the Q axis"""
+    full = abc_exploration()
+    keep = [i for i, name in enumerate(NAMES) if name != "Negative emissions"]
+    names = [NAMES[i] for i in keep]
+    axes = {axis: name for axis, name in AXES.items() if name in names}
+    info = dict(full.info, names=names, lo=list(np.asarray(full.info["lo"])[keep]),
+                hi=list(np.asarray(full.info["hi"])[keep]), cost_axes=axes,
+                cap=FlatCostCap(3.0, 3.8, 1.0, 0.3).to_dict())
+    exploration = Exploration(names=names, X=full.X[:, keep], A=full.A[:, keep], b=full.b, offset=full.offset[keep],
+                              scale=full.scale[keep], info=info, tolerance=full.tolerance)
+    exploration.index = {axis: names.index(name) for axis, name in axes.items()}
+    assert not exploration.has_q_axis
+    for xi in (0.8, 1.2, 1.5):
+        r, r_full = reprice(exploration, q=1.0, xi=xi), reprice(full, q=1.0, xi=xi)
+        assert r["UB"] == pytest.approx(r_full["UB"], abs=1e-7)
+        assert r["LB"] == pytest.approx(r_full["LB"], abs=1e-7)
+        assert r["cap_slack_inner"] == pytest.approx(3.0 + 1.3 * 0.8 - r["inner"]["cost"], abs=1e-7)
+
+
+def test_question_direction_is_repriced_optimum():
+    """The support direction of a question has its maximiser at the re-priced optimum"""
+    from main_dac_offshore_explore_near_optimal import question_direction
+
+    exploration = abc_exploration()
+    explorer = SimpleNamespace(names=NAMES, n_explore=len(NAMES), width=exploration.scale)
+    for xi in (0.8, 1.2, 1.5):
+        d = question_direction(explorer, a_on=1.0, a_off=1.0, xi=xi)
+        best = int(np.argmax(exploration.X @ d))
+        r = reprice(exploration, q=1.0, xi=xi)
+        assert exploration.weights(xi=xi) @ exploration.Y[best] == pytest.approx(r["UB"], abs=1e-7)
+
+
 @pytest.mark.skipif(not _gurobi_available(), reason="gurobi not available")
 def test_nearest_point_cut_is_valid():
     """The (validated) cut of find_nearest_point keeps all vertices of the region"""
@@ -212,3 +254,17 @@ def test_nearest_point_cut_is_valid():
         assert np.all(vertices @ mu <= b + 1e-7)
         assert mu @ np.array(trial) > b - 1e-9  # the trial point is cut off (or on the cut)
     assert len(explorer.cut_corrections) == 3
+
+
+def test_floor_support_values():
+    """A support value below a known inner point is raised to it (and recorded)"""
+    from adopt_net0.wrappers import NearOptimalExplorer
+
+    fake = SimpleNamespace(approximation=SimpleNamespace(X=np.array([[1.0, 0.0], [0.0, 1.0]])),
+                           support_corrections=[])
+    directions = np.array([[1.0, 0.0], [0.0, 1.0]])
+    points = np.array([[0.999999, 0.0], [0.0, 2.0]])
+    values = np.array([0.999999, 2.0])
+    out = NearOptimalExplorer.floor_support_values(fake, directions, points, values)
+    assert out == pytest.approx([1.0, 2.0])
+    assert fake.support_corrections == [pytest.approx(1e-6)]

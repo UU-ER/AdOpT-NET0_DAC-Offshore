@@ -244,16 +244,99 @@ def fig_delta():
     ax.set_xticks(pos, labels)
     ax.set_xlim(-0.4, 2.5)
     ax.set_ylabel("Bound width δ = tol × cost range (M€/yr)")
+    batch_path = RUN / "analysis_batch.json"
+    if batch_path.exists():
+        batch = json.loads(batch_path.read_text())["targets"]
+        got = [batch[k]["delta_cost"] / 1e6 for k in ("Q_min", "Q_mid", "Q_max")]
+        ax.plot(pos + 0.24, got, "D", ms=8, color=AQUA, mec=SURF, mew=2,
+                label="one target, batch runs (certified tol)")
+        for p, v in zip(pos, got):
+            ax.annotate(f"{v:.1f}", (p + 0.24, v), xytext=(8, 0), textcoords="offset points",
+                        va="center", fontsize=8, color=INK)
     ax.set_title("Exploring one target at a time shrinks the bounds 10–100×")
-    ax.text(0.01, 0.02, "tol = 0.05; one-target values computed from the references, not run",
+    ax.text(0.01, 0.02, "tol = 0.05; circles and squares predicted from the references, diamonds achieved",
             transform=ax.transAxes, fontsize=8, color=INK2)
-    ax.legend(loc="upper left", fontsize=8.5, bbox_to_anchor=(0.0, 0.83))
+    ax.legend(loc="upper center", fontsize=8.5, bbox_to_anchor=(0.5, -0.17), ncol=2)
+    fig.set_size_inches(7.2, 5.0)
     fig.tight_layout()
     fig.savefig(OUT / "fig_delta.png", dpi=160)
     plt.close(fig)
 
 
+# ---------------------------------------------------------------- fig 6: ORACLE step vs batch step
+def fig_two_methods():
+    t = np.linspace(0, 2 * np.pi, 600)
+    rx, ry = 1.0 + 0.12 * np.cos(3 * t), 0.7 + 0.05 * np.sin(2 * t)
+    bx, by = rx * np.cos(t), ry * np.sin(t)
+    k = np.array([20, 130, 260, 380, 470, 560])
+    px, py = bx[k], by[k]
+    nx, ny = np.gradient(by)[k], -np.gradient(bx)[k]
+    nrm = np.hypot(nx, ny)
+    nx, ny = nx / nrm, ny / nrm
+    verts = []
+    for i in range(len(k)):
+        j = (i + 1) % len(k)
+        M = np.array([[nx[i], ny[i]], [nx[j], ny[j]]])
+        rhs = np.array([nx[i] * px[i] + ny[i] * py[i], nx[j] * px[j] + ny[j] * py[j]])
+        verts.append(np.linalg.solve(M, rhs))
+    verts = np.array(verts)
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.4))
+    for ax in axes:
+        ax.fill(bx, by, color=BLUE, alpha=0.15, lw=0)
+        ax.plot(bx, by, color=BLUE, lw=1)
+        ax.fill(px, py, facecolor="none", edgecolor=BLUE, lw=1.8)
+        ax.plot(px, py, "o", ms=6, color=BLUE, mec=SURF, mew=1.5)
+        closed = np.vstack([verts, verts[:1]])
+        ax.plot(closed[:, 0], closed[:, 1], color=ORANGE, lw=1.4, ls="--")
+        ax.set_aspect("equal")
+        ax.set_xlim(-1.75, 1.75)
+        ax.set_ylim(-1.25, 1.25)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+
+    # (a) ORACLE: farthest outer vertex, nearest region point, cut from the duals
+    ax = axes[0]
+    dist = [np.min(np.hypot(bx - v[0], by - v[1])) for v in verts]
+    v = verts[int(np.argmax(dist))]
+    i_near = int(np.argmin(np.hypot(bx - v[0], by - v[1])))
+    near = np.array([bx[i_near], by[i_near]])
+    ax.plot(*v, "X", ms=10, color=RED, zorder=6)
+    ax.plot([v[0], near[0]], [v[1], near[1]], color=RED, lw=1.2, ls=":")
+    ax.plot(*near, "o", ms=7, color=RED, mec=SURF, mew=1.5, zorder=6)
+    n = (v - near) / np.linalg.norm(v - near)
+    d = np.array([-n[1], n[0]])
+    seg = np.array([near - 0.7 * d, near + 0.7 * d])
+    ax.plot(seg[:, 0], seg[:, 1], color=RED, lw=2)
+    ax.annotate("1. worst outer corner\n(max-min MIP)", v, xytext=(10, 18), textcoords="offset points",
+                fontsize=8, color=INK)
+    ax.annotate("2. nearest design\n3. cut from its duals", near, xytext=(40, -75), textcoords="offset points",
+                fontsize=8, color=INK, arrowprops=dict(arrowstyle="-", color=INK2, lw=0.8))
+    ax.set_title("ORACLE: one hard question per iteration")
+    ax.text(0.02, 0.02, "needs exact duals; one solve after another", transform=ax.transAxes, fontsize=8, color=INK2)
+
+    # (b) batch: k directions, the furthest design in each, a tangent cut at each
+    ax = axes[1]
+    for ang in np.deg2rad([25, 115, 205, 300]):
+        w = np.array([np.cos(ang), np.sin(ang)])
+        i_sup = int(np.argmax(bx * w[0] + by * w[1]))
+        s = np.array([bx[i_sup], by[i_sup]])
+        ax.annotate("", xy=s + 0.35 * w, xytext=s, arrowprops=dict(arrowstyle="->", color=AQUA, lw=1.6))
+        dd = np.array([-w[1], w[0]])
+        seg = np.array([s - 0.6 * dd, s + 0.6 * dd])
+        ax.plot(seg[:, 0], seg[:, 1], color=AQUA, lw=2)
+        ax.plot(*s, "o", ms=7, color=AQUA, mec=SURF, mew=1.5, zorder=6)
+    ax.set_title("Batch ORACLE: k easy questions per iteration")
+    ax.text(0.02, 0.02, "furthest design in direction w: primal values only;\nthe k solves run in parallel",
+            transform=ax.transAxes, fontsize=8, color=INK2)
+    fig.tight_layout()
+    fig.savefig(OUT / "fig_two_methods.png", dpi=160)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
+    fig_two_methods()
     fig_delta()
     fig_tilt()
     fig_rule3()

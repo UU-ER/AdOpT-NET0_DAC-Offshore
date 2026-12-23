@@ -10,6 +10,8 @@ Steps (each a subcommand, all in one run folder <results>/near_optimal_repricing
             at a range of targets (to choose Q_min, Q_max)
 - explore:  exploration with the rising cost cap (main_dac_offshore_explore_near_optimal,
             --cap rising), optionally with a given epsilon / tolerance
+- explore_target: exploration at one capture target (--cap target), with ORACLE or
+            batch_oracle (--method), the support solves in --workers processes
 - truth:    ground truth: the small model re-optimised at fixed targets with changed cost
             data (offshore DAC x xi, CO2 pipelines x pi, all DAC x kappa), in memory
             (input data untouched), several cases in parallel processes
@@ -142,12 +144,43 @@ def step_explore(run_root, args):
         climate_year=CLIMATE_YEAR, threads=args.threads, q_min_mt=args.q_min_mt, q_max_mt=args.q_max_mt,
         q_mid_mt=args.q_mid_mt, epsilon=args.epsilon, references_json=args.references_json,
         rule1_checks=True, method="oracle", solver_options=args.solver_options, tolerance=args.tolerance, max_iterations=args.max_iterations,
+        validate_cuts=True,
     )
     if args.subfolder:
         # several explorations in the same run: own folder for the results of the solves
         m_api.run_root = Path(run_root) / args.subfolder
     start = time.time()
     explorer, save_path = explore_script.run_exploration_rising(m_api, explore_args, Path(run_root))
+    print(f"Exploration in {time.time() - start:.0f} s, results in {save_path}")
+    (Path(run_root) / f"exploration_{args.label}.txt").write_text(str(save_path))
+
+
+def build_worker_model(run_root, threads, baseline_root):
+    """Model of a worker process (explore_target): the DAC model at input prices, constructed"""
+    m_api, _ = build_dac(run_root, threads, baseline_root=baseline_root)
+    return m_api
+
+
+def step_explore_target(run_root, args):
+    """Exploration at one capture target, as main_dac_offshore_explore_near_optimal --cap target"""
+    m_api = m_api_small(run_root, "DAC")
+    explore_script.build_model(m_api, TYPICAL_DAYS, TD_METHOD, EXTREME_PERIODS)
+    td.check_baseline_sequence(m_api, Path(run_root))
+    explore_args = argparse.Namespace(
+        climate_year=CLIMATE_YEAR, threads=args.threads, q_mt=args.q_mt, epsilon=args.epsilon,
+        epsilon_rule=args.epsilon_rule, references_json=args.references_json, rule1_checks=True,
+        method=args.method, solver_options=args.solver_options, tolerance=args.tolerance,
+        max_iterations=args.max_iterations, validate_cuts=True, queue=args.queue, workers=args.workers,
+        batch_size=args.batch_size,
+    )
+    if args.subfolder:
+        m_api.run_root = Path(run_root) / args.subfolder
+    start = time.time()
+    worker_root = Path(run_root) / (args.subfolder or "") / "workers"
+    explorer, save_path = explore_script.run_exploration_target(
+        m_api, explore_args, Path(run_root), worker_builder="main_dac_offshore_repricing_experiments:build_worker_model",
+        worker_kwargs={"run_root": str(worker_root), "threads": args.worker_threads,
+                       "baseline_root": str(run_root)})
     print(f"Exploration in {time.time() - start:.0f} s, results in {save_path}")
     (Path(run_root) / f"exploration_{args.label}.txt").write_text(str(save_path))
 
@@ -321,7 +354,8 @@ def step_bisect(run_root, q, lo, hi, iterations, threads, out_name, s_threshold=
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=["baseline", "survey", "explore", "truth", "region_check", "bisect"])
+    parser.add_argument("step", choices=["baseline", "survey", "explore", "explore_target", "truth",
+                                         "region_check", "bisect"])
     parser.add_argument("--run", type=str, default=None, help="existing run (e.g. Run_1), default: new run")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--fractions", type=float, nargs="*",
@@ -337,6 +371,13 @@ def main():
     parser.add_argument("--solver_options", type=str, default='{"Crossover": -1}',
                         help="explore: gurobi options of the explorer (json)")
     parser.add_argument("--subfolder", type=str, default=None)
+    parser.add_argument("--q_mt", type=float, help="explore_target: capture target, Mt/yr")
+    parser.add_argument("--epsilon_rule", type=str, default="on", choices=["on", "on_offmax"])
+    parser.add_argument("--method", type=str, default="batch", choices=["oracle", "batch"])
+    parser.add_argument("--queue", type=str, default="default",
+                        help='explore_target: json list of {"xi", "pi", "kappa"}, "default" or "" (none)')
+    parser.add_argument("--batch_size", type=int, default=4)
+    parser.add_argument("--worker_threads", type=int, default=2)
     parser.add_argument("--cases", type=str, help="truth: json file with a list of cases (q, xi, pi, kappa, fix)")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--out", type=str, default="truth")
@@ -361,6 +402,8 @@ def main():
         step_survey(run_root, args.threads, args.fractions)
     elif args.step == "explore":
         step_explore(run_root, args)
+    elif args.step == "explore_target":
+        step_explore_target(run_root, args)
     elif args.step == "truth":
         cases = json.loads(Path(args.cases).read_text())
         step_truth(run_root, cases, args.workers, args.threads, args.out)

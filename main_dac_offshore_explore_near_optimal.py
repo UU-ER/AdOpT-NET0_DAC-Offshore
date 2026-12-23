@@ -26,7 +26,8 @@ without DAC (No_DAC baseline) with pyoNearOpt (adopt_net0.wrappers.NearOptimalEx
    They are scaled to [0, 1] with their range in the near-optimal region (2n solves),
    the tolerance is therefore a fraction of the range of each variable.
 4. Exploration with ORACLE (nearest-point problem, guaranteed max. distance between
-   inner and outer approximation) or the probabilistic method (support function).
+   inner and outer approximation) or batch_oracle (batches of support-function solves,
+   in parallel worker processes; the stopping test is on sampled directions).
 
 With --cap rising (offshore_markup_from_near_optimal_space.md, section 13), the region
 is instead explored over a range of capture targets, for re-pricing it afterwards
@@ -48,6 +49,14 @@ is instead explored over a range of capture targets, for re-pricing it afterward
    extremes (cost cap on) of S_off, K_pipe and K_DAC, saved in exploration_info.json
    with the cap definition, the references and the DAC cost coefficients a_on, a_off.
 
+With --cap target, the region is explored at one capture target q (--q_mt):
+Q >= q and var_npv <= C_ref + (1 + epsilon) * dC*(q) (dac_offshore.near_optimal_costs.
+FlatCostCap). Negative emissions are then not an axis (5 axes). epsilon from
+--epsilon or --epsilon_rule: 'on' = 1.5 x (C_on - C*) / dC*, 'on_offmax' = 1.5 x the
+larger of that and (C_offmax - C*) / dC*. --queue adds re-pricing questions (xi, pi,
+kappa) as support directions before the exploration: the re-priced optimum over the
+region in that direction is then an inner point.
+
 Each exploration is a new run Run_<n> in the results folder, documented in runs.csv
 there (dac_offshore.runs). The baseline is the run --baseline_run of
 main_dac_offshore_run_baseline_emissions.py (default: the latest one with the same
@@ -65,9 +74,10 @@ import logging
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pyomo.environ as pyo
-from pyoNearOpt import oracle, prob_direction_explore
+from pyoNearOpt import oracle
 
 from adopt_net0.wrappers import NearOptimalExplorer
 from adopt_net0.wrappers import exploration_variables as ev
@@ -81,10 +91,10 @@ log = logging.getLogger(__name__)
 
 SCENARIO = "DAC"
 EPSILON = 0.20  # allowed relative cost increase
-METHOD = "oracle"  # "oracle" or "probabilistic"
+METHOD = "oracle"  # "oracle" or "batch"
 TOLERANCE = 0.05  # fraction of the near-optimal range of each variable
 MAX_ITERATIONS = 50
-TOLERANCE_PROB = 0.9  # probabilistic method: fraction of well-approximated directions
+BATCH_SIZE = 4  # batch: directions per iteration (= worker processes)
 
 
 EXPLORATION_VARIABLES = {
@@ -124,7 +134,16 @@ EXPLORATION_VARIABLES_RISING = {
     "CO2 pipeline cost": nc.K_PIPE,
     "Curtailment": CURTAILMENT,
 }
+# --cap target: one capture target, negative emissions are not an axis
+EXPLORATION_VARIABLES_TARGET = {name: term for name, term in EXPLORATION_VARIABLES_RISING.items()
+                                if name != "Negative emissions"}
+EXPLORATION_TERMS = dict(EXPLORATION_VARIABLES_RISING)  # by name, for the worker processes
+COST_AXES = {"cost": "NPV", "Q": "Negative emissions", "S_on": "DAC onshore capacity",
+             "S_off": "DAC offshore capacity", "K_pipe": "CO2 pipeline cost", "Cu": "Curtailment"}
 EPSILON_FACTOR = 1.5  # epsilon = factor x largest relative gap of C_on, C_offmax (spec section 13)
+# --queue default: re-pricing questions solved as support directions before the exploration
+QUEUE = [{"xi": 0.5}, {"xi": 0.8}, {"xi": 1.2}, {"xi": 1.5}, {"xi": 2.0},
+         {"pi": 0.5}, {"pi": 1.5}, {"kappa": 0.5}, {"kappa": 0.8}]
 # rule 1 checks: (name, expression, sense) per target, with and without the cost cap
 RULE1_DIRECTIONS = [
     # cheapest design at the target: also an inner point of the slice
@@ -224,8 +243,12 @@ def check_baseline_cost(npv, baseline_root, cy):
 
 def explore(explorer, poly_approx, method, tolerance, max_iterations, threads, save_path):
     """
-    :return: final max. distance between inner and outer approximation (ORACLE),
-        None for the probabilistic method
+    ORACLE with the nearest-point solves of the explorer, or batch_oracle with the
+    support solves of the explorer (one after another; for parallel solves see
+    explore_batch)
+
+    :return: final max. distance between inner and outer approximation (ORACLE: certified;
+        batch: largest gap of the sampled directions)
     """
     if method == "oracle":
         explorer.approximation = poly_approx  # checks the nearest-point solves
@@ -234,29 +257,52 @@ def explore(explorer, poly_approx, method, tolerance, max_iterations, threads, s
             find_nearest_point=explorer.find_nearest_point,
             max_iterations=max_iterations,
             tol=tolerance,
-            pyomo_solver=pyo_near_opt_solver(threads),
+            distance_solver=pyo_near_opt_solver(threads),
             print_lv=1,
         )
         history = algo.refine_approximations()
         history.to_pickle(save_path / "oracle_history.pkl")
+        explorer.info.update(stop_reason=algo.stop_reason, converged=bool(algo.converged))
         return float(history["max_min_distance"].dropna().iloc[-1])
-    else:
-        algo = prob_direction_explore(
-            support_function=explorer.support_function,
-            poly_approx=poly_approx,
-            tolerance_explore=tolerance,
-            tolerance_prob=TOLERANCE_PROB,
-            use_bounding_box=False,  # the bounds are computed exactly by the explorer
-            seed_rng=0,
-            print_lv=1,
-        )
-        algo.explore(n_iter=max_iterations)
-        history = {
-            name: [float(v) for v in getattr(algo, name)]
-            for name in ["ci_lower_history", "ci_upper_history", "mean_gap_history", "max_gap_history"]
-        }
-        (save_path / "probabilistic_history.json").write_text(json.dumps(history, indent=2))
-        return None
+    return explore_batch(explorer, poly_approx, explorer.batch_support_function, tolerance,
+                         max_iterations, save_path)
+
+
+def explore_batch(explorer, poly_approx, batch_support_function, tolerance, max_iterations, save_path,
+                  batch_size=BATCH_SIZE, n_jobs=4):
+    """
+    batch_oracle: per iteration batch_size support directions (the largest sampled gap
+    and a diverse fill), stopping when the largest gap of the sampled directions is below
+    the tolerance (convergence_mode 'gap'). The bounds of the explorer are the
+    bounding box, so it is not explored again.
+
+    :return: largest gap of the sampled directions at the end (not a certificate)
+    """
+    from pyoNearOpt import batch_oracle
+
+    algo = batch_oracle(
+        batch_support_function=batch_support_function,
+        poly_approx=poly_approx,
+        strategy_mode="sampling",
+        batch_size=batch_size,
+        tolerance_explore=tolerance,
+        convergence_mode="gap",
+        use_bounding_box=False,
+        n_jobs=n_jobs,
+        seed_rng=0,
+        history=True,
+        print_lv=1,
+    )
+    _, iterations = algo.explore(max_iterations)
+    gaps = [float(g) for g in algo.gap_history if np.isfinite(g)]
+    history = {"gap_history": gaps, "max_gap_history": [float(g) for g in algo.max_gap_history],
+               "mean_gap_history": [float(g) for g in algo.mean_gap_history], "iterations": len(iterations),
+               "batch_sizes": [int(r.get("batch_size_applied", 0)) for r in iterations],
+               "sources": [list(r.get("batch_sources", [])) for r in iterations]}
+    (save_path / "batch_history.json").write_text(json.dumps(history, indent=2))
+    explorer.info.update(stop_reason=algo.stop_reason, converged=bool(algo.converged),
+                         iterations=len(iterations))
+    return gaps[-1] if gaps else None
 
 
 def run_exploration(m_api, args, baseline_root, exploration_variables=EXPLORATION_VARIABLES):
@@ -423,7 +469,7 @@ def reference_costs(hub, pos_limit, targets, cy):
     return references
 
 
-def rule1_checks(explorer, hub, targets, directions=RULE1_DIRECTIONS):
+def rule1_checks(explorer, hub, targets, directions=RULE1_DIRECTIONS, fix_target=True):
     """
     Feasible extremes (cost cap off) and region extremes (cost cap on) at each fixed
     target (spec section 6, rule 1). The region extremes are near-optimal points and are
@@ -433,12 +479,16 @@ def rule1_checks(explorer, hub, targets, directions=RULE1_DIRECTIONS):
     Q(d) > q may be in the region only because the cap is higher at Q(d), and does not
     bound the cost of the winner at q (rule 1 needs C(d_ext) <= cap(q)).
 
+    With a flat cap (one target, Q >= q in the model) the target is not fixed
+    (fix_target=False): every design of the region is then a candidate at q.
+
     :return: list of dicts (Q, direction, sense, feasible, region, y_feasible, y_region)
     """
     model = explorer.model
     checks = []
     for q in targets:
-        explorer.add_constraint("const_rule1_target", model.var_emissions_neg == q)
+        if fix_target:
+            explorer.add_constraint("const_rule1_target", model.var_emissions_neg == q)
         for name, term, sense in directions:
             expr = term(hub)
             explorer.set_cost_cap(False)
@@ -446,7 +496,7 @@ def rule1_checks(explorer, hub, targets, directions=RULE1_DIRECTIONS):
                                                      record=False)
             explorer.set_cost_cap(True)
             region, y_region = explorer.optimize(expr, sense, kind=f"region {name} at Q={q}")
-            check = {"Q": q, "slice": "Q == q", "direction": name, "sense": "min" if sense == pyo.minimize else "max",
+            check = {"Q": q, "slice": "Q == q" if fix_target else "Q >= q", "direction": name, "sense": "min" if sense == pyo.minimize else "max",
                      "feasible": feasible, "region": region,
                      "y_feasible": y_feasible.tolist(), "y_region": y_region.tolist()}
             if name != "C_min":
@@ -529,9 +579,7 @@ def run_exploration_rising(m_api, args, baseline_root, exploration_variables=EXP
         "epsilon_proposed": EPSILON_FACTOR * max(v for r in ratios for k, v in r.items() if k != "Q"),
         "a_on": a_on,
         "a_off": a_off,
-        "cost_axes": {"cost": "NPV", "Q": "Negative emissions", "S_on": "DAC onshore capacity",
-                      "S_off": "DAC offshore capacity", "K_pipe": "CO2 pipeline cost",
-                      "Cu": "Curtailment"},
+        "cost_axes": COST_AXES,
         "units": {name: UNITS.get(name, "") for name in exploration_variables},
         "targets": targets,
         "tolerance": args.tolerance,
@@ -568,6 +616,170 @@ def run_exploration_rising(m_api, args, baseline_root, exploration_variables=EXP
     return explorer, save_path
 
 
+def epsilon_at_target(c_ref, ref, rule):
+    """
+    epsilon at one target: 'on' = EPSILON_FACTOR x (C_on - C*) / dC* (d_on in the region,
+    xi > 1); 'on_offmax' also covers d_offmax ((C_offmax - C*) / dC*, xi < 1)
+    """
+    dc = ref["C_star"] - c_ref
+    gaps = {"C_on": (ref["C_on"] - ref["C_star"]) / dc}
+    if rule == "on_offmax" and ref.get("C_offmax") is not None:
+        gaps["C_offmax"] = (ref["C_offmax"] - ref["C_star"]) / dc
+    return EPSILON_FACTOR * max(gaps.values()), gaps
+
+
+def question_direction(explorer, a_on, a_off, xi=1.0, pi=1.0, kappa=1.0):
+    """
+    Support direction (scaled space) whose maximiser is the re-priced optimum over the
+    region: max d @ z with d = -(w * width), w the re-priced cost on the unscaled axes
+    (dac_offshore.near_optimal_repricing.Exploration.weights)
+    """
+    index = {axis: explorer.names.index(name) for axis, name in COST_AXES.items() if name in explorer.names}
+    w = np.zeros(explorer.n_explore)
+    w[index["cost"]] = 1.0
+    w[index["S_on"]] += (kappa - 1) * a_on
+    w[index["S_off"]] += (xi * kappa - 1) * a_off
+    w[index["K_pipe"]] += pi - 1
+    d = -w * explorer.width
+    return d / np.linalg.norm(d)
+
+
+def seed_questions(poly_approx, batch_support_function, directions, batch_size):
+    """Support solves in the question directions (in batches), added as points and cuts"""
+    for start in range(0, len(directions), batch_size):
+        points, values = batch_support_function(np.array(directions[start:start + batch_size]))
+        for d, z, v in zip(directions[start:start + batch_size], points, values):
+            poly_approx.add_point(np.asarray(z, dtype=float))
+            poly_approx.add_cut(np.asarray(d, dtype=float), float(v))
+
+
+def run_exploration_target(m_api, args, baseline_root, worker_builder=None, worker_kwargs=None,
+                           exploration_variables=EXPLORATION_VARIABLES_TARGET):
+    """
+    Exploration at one capture target q (--cap target): Q >= q, flat cost cap
+    C_ref + (1 + epsilon) dC*(q), 5 axes (without negative emissions). With --method batch
+    and --workers > 1 the support solves run in worker processes, each with its own model
+    built by worker_builder ("module:function" returning a constructed ModelApi).
+    """
+    from dac_offshore.near_optimal_workers import SupportPool
+
+    m_api.define_save_paths()
+    m_api.threads = args.threads
+    m_api.construct_model()
+    hub = m_api.model
+    model = nc.model_of(hub)
+    cy = args.climate_year
+    pos_limit = json.loads(m_api.baseline_emissions_path.read_text())[str(cy)]
+    q = args.q_mt * 1e6
+
+    if args.references_json:
+        references_info = json.loads(Path(args.references_json).read_text())
+    else:
+        model.const_pos_emission_limit = pyo.Constraint(
+            expr=sum(model.periods[p].var_emissions_pos for p in model.set_periods) <= pos_limit)
+        fixed = fix_to_baseline(model, *baseline_components(cy))
+        hub.data.model_config["reporting"]["case_name"]["value"] = f"ref_Cref_cy{cy}"
+        hub._optimize_cost_penalized()
+        for var in fixed:
+            var.unfix()
+        check_baseline_cost(model.var_npv.value, baseline_root, cy)
+        references_info = {"C_ref": model.var_npv.value, "penalty_ref": pyo.value(model.objective) - model.var_npv.value,
+                           "references": reference_costs(hub, pos_limit, [q], cy)}
+    c_ref = references_info["C_ref"]
+    ref = min(references_info["references"], key=lambda r: abs(r["Q"] - q))
+    if abs(ref["Q"] - q) > 1e-6 * q:
+        raise ValueError(f"No reference costs at q = {q} in {args.references_json}")
+    epsilon, gaps = epsilon_at_target(c_ref, ref, args.epsilon_rule)
+    if args.epsilon is not None:
+        epsilon = args.epsilon
+    cap = nc.FlatCostCap(c_ref, ref["C_star"], q, epsilon)
+    log_msg = f"epsilon = {epsilon} (rule {args.epsilon_rule}: gaps {gaps}), cap {cap.cap()}"
+    print(log_msg)
+    log.info(log_msg)
+
+    solver_options = json.loads(args.solver_options) if getattr(args, "solver_options", None) else None
+    workers = args.workers if args.method == "batch" else 1
+    pool = None
+    if workers > 1:
+        # the workers build their models while the main process solves the start point,
+        # the bounds and the rule 1 checks
+        setup = {"pos_limit": pos_limit, "q": q, "cap": cap.to_dict(), "names": list(exploration_variables),
+                 "cost_optimum": ref["C_star"], "solver_options": solver_options}
+        pool = SupportPool(workers, worker_builder, worker_kwargs, setup)
+
+    try:
+        start_total = time.time()
+        solve_at_target(hub, pos_limit, q, f"{SCENARIO}_start_q{q / 1e6:.3f}Mt_cy{cy}")  # Q >= q stays
+        hub.model.pop("scaled", None)
+        save_path = Path(hub.data.model_config["reporting"]["save_path"]["value"]) / (
+            f"near_optimal_target{q / 1e6:.4f}Mt_eps{round(epsilon, 4)}_{args.method}_tol{args.tolerance}")
+        a_on, a_off = nc.dac_cost_coefficients(hub)
+        info = {
+            "cap": cap.to_dict(), "references": references_info, "epsilon_rule": args.epsilon_rule,
+            "epsilon_gaps": gaps, "a_on": a_on, "a_off": a_off,
+            "cost_axes": {axis: name for axis, name in COST_AXES.items() if name in exploration_variables},
+            "units": {name: UNITS.get(name, "") for name in exploration_variables},
+            "targets": [q], "tolerance": args.tolerance, "method": args.method, "workers": workers,
+            "batch_size": args.batch_size, "solver_options": getattr(args, "solver_options", None),
+        }
+        explorer = NearOptimalExplorer(
+            hub, exploration_variables, epsilon=epsilon, save_path=save_path, tee=False,
+            cost_variable=COST_VARIABLE, units=UNITS, cost_limit=cap, info=info,
+            solver_options=solver_options, validate_cuts=args.method == "oracle" and args.validate_cuts,
+        )
+        start = time.time()
+        explorer.compute_bounds()
+        if args.rule1_checks:
+            explorer.info["rule1"] = rule1_checks(explorer, hub, [q], fix_target=False)
+        explorer.info["setup_time_s"] = time.time() - start
+        poly_approx = explorer.initial_approximation(solver=pyo_near_opt_solver(args.threads))
+        explorer.approximation = poly_approx  # floor of the support values (and ORACLE checks)
+
+        batch_support_function = explorer.batch_support_function
+        if pool is not None:
+            pool.attach(explorer)
+            batch_support_function = pool.batch_support_function
+        max_min_distance = None
+        start = time.time()
+        try:
+            queue = QUEUE if args.queue == "default" else (json.loads(args.queue) if args.queue else [])
+            if queue:
+                directions = [question_direction(explorer, a_on, a_off, **question) for question in queue]
+                seed_questions(poly_approx, batch_support_function, directions, args.batch_size)
+                explorer.info["queue"] = queue
+                explorer.info["queue_time_s"] = time.time() - start
+            if args.method == "oracle":
+                max_min_distance = explore(explorer, poly_approx, "oracle", args.tolerance, args.max_iterations,
+                                           args.threads, save_path)
+            else:
+                max_min_distance = explore_batch(explorer, poly_approx, batch_support_function, args.tolerance,
+                                                 args.max_iterations, save_path, batch_size=args.batch_size)
+        finally:
+            explorer.info["exploration_time_s"] = time.time() - start
+            explorer.info["total_time_s"] = time.time() - start_total
+            explorer.info["n_solves"] = len(explorer.records)
+            if pool is not None:
+                explorer.info["batch_wall_times_s"] = pool.batch_times
+                explorer.info["support_solve_times_s"] = pool.solve_times
+            explorer.info["final_gap"] = max_min_distance
+            explorer.save(approximation=poly_approx, tolerance=args.tolerance, max_min_distance=max_min_distance)
+    finally:
+        if pool is not None:
+            pool.close()
+    return explorer, save_path
+
+
+def build_worker_model(run_root, climate_year, baseline_root, typical_days, td_method, extreme_periods, threads):
+    """Model of a worker process for the full model (as main): a constructed ModelApi"""
+    m_api = ModelApi(test=TEST, run_root=Path(run_root), climate_year=climate_year, scenario=SCENARIO,
+                     baseline_root=Path(baseline_root))
+    build_model(m_api, typical_days, td_method, extreme_periods)
+    m_api.define_save_paths()
+    m_api.threads = threads
+    m_api.construct_model()
+    return m_api
+
+
 def run_settings(args, exploration_variables=EXPLORATION_VARIABLES, **settings):
     """Settings of the run in runs.csv"""
     return runs.run_settings(args, scenario=SCENARIO, exploration_variables=list(exploration_variables),
@@ -577,12 +789,17 @@ def run_settings(args, exploration_variables=EXPLORATION_VARIABLES, **settings):
 def main(args):
     if args.cap == "rising" and (args.q_min_mt is None or args.q_max_mt is None):
         raise ValueError("--cap rising needs --q_min_mt and --q_max_mt")
+    if args.cap == "target" and args.q_mt is None:
+        raise ValueError("--cap target needs --q_mt")
+    if args.cap == "fixed" and args.method == "batch":
+        raise ValueError("--method batch needs --cap rising or target")
     if args.cap == "fixed" and args.epsilon is None:
         args.epsilon = EPSILON  # documented in runs.csv
     # baseline run with the same typical days (main_dac_offshore_run_baseline_emissions.py)
     baseline_root = runs.find_baseline_run(SAVE_PATHS[args.run_on], args.baseline_run, args.typical_days,
                                            args.td_method, args.extreme_periods)
-    exploration_variables = EXPLORATION_VARIABLES_RISING if args.cap == "rising" else EXPLORATION_VARIABLES
+    exploration_variables = {"rising": EXPLORATION_VARIABLES_RISING, "target": EXPLORATION_VARIABLES_TARGET}.get(
+        args.cap, EXPLORATION_VARIABLES)
     run_root = runs.job_run(SAVE_PATHS[args.run_on], run_settings(
         args, exploration_variables, baseline_run=baseline_root.name), args.run)
     m_api = ModelApi(test=TEST, run_root=run_root, climate_year=args.climate_year, scenario=SCENARIO,
@@ -591,6 +808,13 @@ def main(args):
     td.check_baseline_sequence(m_api, baseline_root)
     if args.cap == "rising":
         run_exploration_rising(m_api, args, baseline_root)
+    elif args.cap == "target":
+        worker_kwargs = dict(run_root=str(Path(run_root) / "workers"), climate_year=args.climate_year,
+                             baseline_root=str(baseline_root), typical_days=args.typical_days,
+                             td_method=args.td_method, extreme_periods=args.extreme_periods,
+                             threads=args.worker_threads)
+        run_exploration_target(m_api, args, baseline_root, worker_builder="main_dac_offshore_explore_near_optimal:build_worker_model",
+                               worker_kwargs=worker_kwargs)
     else:
         run_exploration(m_api, args, baseline_root)
 
@@ -598,9 +822,20 @@ def main(args):
 def add_arguments(parser, typical_days=1, extreme_periods=True):
     parser.add_argument("--run_on", type=str, default="local", choices=["local", "euler"])
     parser.add_argument("--climate_year", type=int, default=CLIMATE_YEARS[0])
-    parser.add_argument("--cap", type=str, default="fixed", choices=["fixed", "rising"],
+    parser.add_argument("--cap", type=str, default="fixed", choices=["fixed", "rising", "target"],
                         help="fixed: npv <= (1 + epsilon) npv* around the No_DAC design (old runs); "
-                             "rising: rising cost cap over Q_min..Q_max (re-pricing, spec section 13)")
+                             "rising: rising cost cap over Q_min..Q_max (re-pricing, spec section 13); "
+                             "target: one capture target --q_mt, flat cap C_ref + (1 + epsilon) dC*(q)")
+    parser.add_argument("--q_mt", type=float, default=None, help="target: capture target, Mt/yr")
+    parser.add_argument("--epsilon_rule", type=str, default="on", choices=["on", "on_offmax"],
+                        help="target: epsilon from the all-onshore design only, or also from d_offmax")
+    parser.add_argument("--queue", type=str, default=None,
+                        help="target: re-pricing questions as support directions before the exploration, "
+                             'json list of {"xi", "pi", "kappa"}, or "default" for QUEUE')
+    parser.add_argument("--workers", type=int, default=BATCH_SIZE,
+                        help="target, batch: worker processes for the support solves (1: in this process)")
+    parser.add_argument("--worker_threads", type=int, default=2, help="gurobi threads per worker")
+    parser.add_argument("--batch_size", type=int, default=BATCH_SIZE, help="batch: directions per iteration")
     parser.add_argument("--epsilon", type=float, default=None,
                         help=f"fixed: relative to npv* (default {EPSILON}); rising: relative to the "
                              f"DAC-related cost increase dC*(Q) (default: {EPSILON_FACTOR} x the largest "
@@ -620,7 +855,7 @@ def add_arguments(parser, typical_days=1, extreme_periods=True):
                              "per iteration)")
     parser.add_argument("--rule1_checks", action=argparse.BooleanOptionalAction, default=True,
                         help="rising: feasible and region extremes per target (2 x 5 solves per target)")
-    parser.add_argument("--method", type=str, default=METHOD, choices=["oracle", "probabilistic"])
+    parser.add_argument("--method", type=str, default=METHOD, choices=["oracle", "batch"])
     parser.add_argument("--tolerance", type=float, default=TOLERANCE)
     parser.add_argument("--max_iterations", type=int, default=MAX_ITERATIONS)
     parser.add_argument("--threads", type=int, default=THREADS, help="default: THREADS in global_vars")

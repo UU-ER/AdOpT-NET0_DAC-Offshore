@@ -108,6 +108,7 @@ class NearOptimalExplorer:
         self._last_z = None
         self.repeated_points = 0  # nearest points replaced because they repeated
         self.cut_corrections = []  # (iteration of find_nearest_point, correction of b, scaled)
+        self.support_corrections = []  # support values raised to the known inner points (batch)
         if cost_variable is not None and cost_variable not in self.names:
             raise ValueError(f"Cost variable {cost_variable} is not an exploration variable")
         self.cost_variable = cost_variable
@@ -128,11 +129,13 @@ class NearOptimalExplorer:
         else:
             self.cost_limit = cost_limit(self.model)
 
-        # exploration variables at the optimum
+        # exploration variables at the optimum (NaN if the model has no solution, e.g. in
+        # a worker process that only solves support functions)
         self.expressions = [term(model_hub) for term in exploration_variables.values()]
         for name, term in exploration_variables.items():
             log.info(f"Exploration variable {name}: {term}")
-        self.y_optimum = np.array([pyo.value(expr) for expr in self.expressions], dtype=float)
+        values = [pyo.value(expr, exception=False) for expr in self.expressions]
+        self.y_optimum = np.array([np.nan if v is None else v for v in values], dtype=float)
 
         # scaling, set by compute_bounds or set_bounds
         self.lo = None
@@ -355,14 +358,16 @@ class NearOptimalExplorer:
         for i in b.set_explore:
             self.solver.add_constraint(b.const_nearest[i])
 
-    def initial_approximation(self, md=None, solver=None, print_lv=1):
+    def initial_approximation(self, use_bigM=False, solver=None, print_lv=1):
         """
         Initial approximation for pyoNearOpt: the box of the scaled bounds (the unit
         box, [0, range] for fixed variables; exact if compute_bounds was used) and all
         points found so far
 
-        :param md: big-M of the max-min problem of ORACLE (None: SOS1 constraints)
-        :param solver: pyomo solver used by pyoNearOpt (default: gurobi)
+        :param bool use_bigM: big-M formulation of the max-min problem of ORACLE (False:
+            SOS1 constraints)
+        :param solver: pyomo LP solver of the approximation (support functions of the
+            inner and outer approximation; default: gurobi)
         :param int print_lv: verbosity of pyoNearOpt
         :return: pyoNearOpt approximation
         """
@@ -370,7 +375,7 @@ class NearOptimalExplorer:
 
         self._check_scaled()
         n = self.n_explore
-        points = [self.scale(y) for y in self.records]
+        points = [self.scale(y) for y in self.records if np.all(np.isfinite(y))]
         upper = self.scale(self.hi)
         X = np.unique(np.clip(np.array(points), 0.0, upper), axis=0)
         return approximation(
@@ -378,9 +383,9 @@ class NearOptimalExplorer:
             b=np.hstack([upper, np.zeros(n)]),
             X=X,
             name_list=self.names,
-            Md=md,
+            use_bigM=use_bigM,
             print_lv=print_lv,
-            solver=solver if solver is not None else pyo.SolverFactory("gurobi"),
+            lp_solver=solver if solver is not None else pyo.SolverFactory("gurobi"),
         )
 
     def _check_scaled(self):
@@ -408,9 +413,32 @@ class NearOptimalExplorer:
         return z, float(direction @ z)
 
     def batch_support_function(self, directions):
-        """Support function for a batch of directions (solved one after another)"""
+        """
+        Support function for a batch of directions, solved one after another (for parallel
+        solves see dac_offshore.near_optimal_workers.SupportPool)
+        """
         results = [self.support_function(direction) for direction in directions]
-        return np.array([r[0] for r in results]), np.array([r[1] for r in results])
+        points = np.array([r[0] for r in results])
+        return points, self.floor_support_values(directions, points, np.array([r[1] for r in results]))
+
+    def floor_support_values(self, directions, points, values):
+        """
+        Support values of a batch, raised to the largest d @ z of the known near-optimal points
+        (inner points and the points of the batch): the true support value cannot be lower, a
+        lower value only comes from solver tolerances and would give a cut that removes
+        inner points (pyoNearOpt rejects it). Corrections are saved (support_corrections).
+        """
+        directions = np.atleast_2d(np.asarray(directions, dtype=float))
+        known = np.asarray(points, dtype=float)
+        if self.approximation is not None and len(self.approximation.X):
+            known = np.vstack([np.asarray(self.approximation.X, dtype=float), known])
+        floor = (known @ directions.T).max(axis=0)
+        values = np.asarray(values, dtype=float)
+        corrections = floor - values
+        for correction in corrections[corrections > 0]:
+            self.support_corrections.append(float(correction))
+            log.info(f"Support value raised by {correction:.3e} (scaled) to keep the inner points")
+        return np.maximum(values, floor)
 
     def find_nearest_point(self, trial_point):
         """
@@ -618,6 +646,7 @@ class NearOptimalExplorer:
             "hi": None if self.hi is None else self.hi.tolist(),
             "cost_optimum": float(self.cost_optimum),
             "cut_corrections": self.cut_corrections,
+            "support_corrections": self.support_corrections,
             "nearest_retries": self.nearest_retries,
             "separation_fallbacks": self.separation_fallbacks,
             "repeated_points": self.repeated_points,
