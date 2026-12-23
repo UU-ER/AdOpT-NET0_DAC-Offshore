@@ -17,6 +17,7 @@ Costs in M€/yr (`var_npv` is one year of annualised cost), capacities in t CO�
   - Choosing ε from d_offmax therefore gives ε = 1.43.
   - With that ε and the Q range, δ = tol·range(NPV) reaches 260–540 M€/yr against a 34 M€/yr onshore/offshore gap.
 - **ORACLE on the unscaled model is numerically fragile.** The dual cuts were invalid in > 90 % of iterations, nearest-point solves returned wrong optima, and the ε = 1.43 run did not converge (best 0.057; final run 0.105 after 400 iterations). Validated cuts and the other safeguards make the results correct but not fast.
+- **Untested but promising (§8).** One capture target per exploration would shrink δ from 123–540 to 2.6–4.1 M€/yr, below the onshore/offshore gap. Batch ORACLE avoids the dual cuts entirely and can solve in parallel.
 - **The small model barely exercises some of the questions.** Pipelines don't matter at Q_min, and DAC is not oversized for κ ≥ 0.4 (κ* ≈ 0.3). E8 and E9 therefore mostly test "nothing changes".
 
 ## 2. What was implemented
@@ -180,3 +181,85 @@ Without `--references_json` the script first solves C_ref and, per target, C*, C
 7. **§14 "barrier without crossover also gives optimal duals" (comment in the code, implicit in the cut construction).** On the unscaled AdOpT model the ORACLE cuts from duals are not reliable. Validate cuts (L13–L14).
 8. **§2 units.** S_on/S_off are t/yr nominal (correct in the spec). The "NPV" is an annual cost (EUR/yr), and re-priced K are annualised CAPEX + fixed O&M (+ variable O&M for pipelines).
 9. **Combining ξ and κ.** The additive form (ξ−1)K_mark + (κ−1)K_DAC differs from a multiplicative cost change (offshore × ξκ) by (ξ−1)(κ−1)K_mark. State which one is meant.
+
+## 8. Variants not tested: one capture target per exploration, and batch ORACLE
+
+Both subsections are analysis of the code and of the numbers above. **Neither variant was run.** One-target bound widths come from `references.json` with tol = 0.05. Plot: [fig_delta.png](near_optimal_repricing_figs/explainer/fig_delta.png).
+
+### 8.1 One capture target per exploration
+
+**Setup.** Fix the target, Q(d) ≥ q (or = q), and use a flat cap C(d) ≤ C_ref + (1 + ε)·ΔC*(q). The Q axis is constant, so it drops out and 5 axes remain.
+- Code: `RisingCostCap` divides by Q_max − Q_min, so `--q_min_mt == --q_max_mt` fails. A flat cap needs a few lines (`cost_limit = lambda m: C_ref + (1 + ε)·ΔC*(q)`).
+- `--cap fixed` is **not** this variant. It caps relative to total NPV (ε·|f*|) and starts from the No_DAC design.
+
+**What changes:**
+
+| | Range of targets (this report) | One target |
+|---|---|---|
+| Cost range in the region | set by the Q range and ε: 5.16 bn (main), ≈ 2.5 bn €/yr (E7) | ε·ΔC*(q): 52 / 77 / 82 M€/yr at Q_min / Q_mid / Q_max with ε = 1.5 × C_on gap |
+| δ = tol·range(C) | 540 / 123 M€/yr | **2.6 / 3.9 / 4.1** M€/yr (ε from C_on); 40.6 / 4.3 / 4.1 (ε also covering d_offmax) |
+| Spec check δ ≤ ¼ (C_on − C*) = 8.6 / 12.9 / 13.6 | fails by 14–63× | **passes at all three targets** with ε from C_on. With ε covering d_offmax: passes at Q_mid/Q_max, fails 4.7× at Q_min |
+| ε | one value for all targets, set by the worst one (d_offmax at Q_min: 1.43) | per target: 0.091 / 0.053 / 0.035, or 1.43 / 0.059 / 0.035 to cover d_offmax too |
+| Rule 1 at Q(d) = Q (L16) | must be enforced explicitly | automatic (flat cap) |
+| Slices lose the ORACLE bound (L17) | UB − LB up to 674 M€/yr at slices | no slicing. ORACLE's bound applies to every reported number: UB − LB ≤ tol·Σ\|w_i\|·range_i |
+| Cheapest extremes as inner points (L20) | the safeguard that made E7 exact | still useful, but the tol bound now also limits the error |
+| d_offmax at Q_min (L10) | ε = 1.43 or rule 3 | **unchanged**, a property of the target. ξ < 1 at Q_min still needs rule 3 plus direct runs, or ε ≈ 1.43 (δ 40.6) |
+| Dual cuts (L13–L14) | invalid in > 90 % of iterations | probably unchanged: E7 (small region) had 32/34 invalid as well. It is a scaling problem, not a size problem |
+| Stalls (L19, L24) | only in the wide ε = 1.43 region | likely rarer (small regions). Expectation, not tested |
+| Thresholds as functions of Q | from one exploration | one exploration per target. Nothing in between |
+
+- **Re-priced δ grows with the size of the change:** δ_φ = tol·(range(C) + Σ|φ_k − 1|·range(K_k)) (L5).
+  - Example at Q_min: if S_off spans 0–0.5 Mt in the one-target region, ξ = 1.2 adds 0.05 · 0.2 · 841 · 0.5 ≈ 4 M€/yr.
+  - That is still well below the 540 / 123 M€/yr of the runs here.
+- **Cost per target:**
+  - ≈ 5 reference solves, 10 bounds (5 axes), 17 rule-1 solves, then ORACLE.
+  - The region is smaller and has 5 axes instead of 6, so ORACLE probably needs fewer iterations than E7's 116 solves. This is an expectation.
+  - Three targets therefore take about three E7-sized explorations. The one ε = 1.43 exploration over the full range did not converge in 2178 solves.
+
+**Verdict.** For the siting question at a few targets, one target per exploration is the better setup. It is the only way here to make δ smaller than the onshore/offshore gap. Keep a range of targets only where the Q-dependence itself is the result, and then use a small ε.
+
+### 8.2 Batch ORACLE (`pyoNearOpt.batch_oracle`)
+
+**What it does** (`near_optimal_tools/src/pyoNearOpt/exploration_methods/batch_ORACLE.py`):
+- **Directions.** Each iteration collects up to `batch_size` (default 4) directions:
+  - the axis directions ±e_i first (bounding box),
+  - then one main direction: the largest gap among `n_samples` = 1000 sampled directions (`strategy_mode="probabilistic"`), or a black-box search (`"heuristic"`),
+  - then a diverse fill (pairwise cosine ≤ 0.98).
+- **Solves.** It makes **one** call to `batch_support_function(directions)`, which returns k points and k support values. Each adds an inner point and a cut w·z ≤ h(w).
+- **Stopping:**
+  - `convergence_mode="ci"` (default): the lower 95 % confidence bound on the share of sampled directions with gap < tol exceeds `tolerance_prob` (0.9);
+  - `"gap"`: the largest *sampled* gap < tol.
+- **Gap estimates.** They are LPs on the approximations, run in parallel (`n_jobs_fraction` = 4 processes, SciPy HiGHS).
+
+**Status here.**
+- The main script offers only `--method oracle | probabilistic`; batch is not wired in.
+- `NearOptimalExplorer.batch_support_function` exists, but it loops over the directions **serially**, on one persistent solver.
+
+**What changes compared with ORACLE:**
+
+| | ORACLE (this report) | batch_oracle |
+|---|---|---|
+| Model solves per iteration | nearest-point LP + validation support solve + retries/fallbacks (≈ 2–3), plus a max-min MIP over the outer vertices | k support solves, nothing else |
+| Uses duals | yes; the cuts were invalid in > 90 % of iterations (L13–L14) | **no**. Cuts come from primal support values, the quantity the validated cuts already relied on |
+| Failure classes L13–L15, L18, L19, L24 | present; handled with extra solves | **do not arise** (no nearest-point problem) |
+| Parallel model solves | no | only if the callback runs in parallel: k model copies, k× memory, one persistent Gurobi each. Serial callback = no speed-up |
+| Guarantee | every direction within tol (l∞) | statistical: "90 % of random directions within tol, 95 % confidence". LB and UB stay **valid bounds**, but UB − LB is no longer bounded for every direction |
+| Resolution of the cost axis (L11) | tol relative to the range | same. Batch does not fix it |
+
+- **The weaker guarantee matters for re-pricing.**
+  - The questions are directions w = C + Σ(φ_k − 1)K_k. These lie in a 2–3-dimensional subspace of the 6-dimensional axis space.
+  - Random directions rarely come close to them, so the confidence statement says little about the answers we want.
+  - Report UB − LB per question, as recommended in §6 point 4.
+- **Remedy: put the questions into the batch.**
+  - A support solve in direction −(C + Σ(φ_k − 1)K_k) over the region *is* the exact re-priced optimum over the region. Rule 3 on that point then says whether it is the true optimum.
+  - Each such solve costs as much as a direct run. But it runs in parallel with the others, and its point and cut improve every other answer.
+  - The rule-1 checks (17 per target) and the cheapest extreme designs are support solves too, so they can go into the same batches.
+  - Code needed: a user-supplied direction queue, read like the bounding-box queue. This is a small extension of `batch_oracle`.
+- **Bounding box.** The ±e_i warm start repeats `compute_bounds` (12 solves). Either pass those results in, or drop `compute_bounds` and let the first batches do it in parallel.
+- **Iterations.** Probabilistic methods usually need more points than ORACLE for the same worst-case gap. That suggests more solves in total but less wall-clock time with ≥ 4 workers. Not measured.
+
+**Verdict.**
+- Batch ORACLE removes the numerical problem that dominated this work, and with parallel workers it is the only route to a usable wall-clock time on the full model.
+- It gives up the worst-case bound, which re-pricing does not need if the question directions are solved explicitly.
+- Best combination: **one target per exploration + batch_oracle (`convergence_mode="gap"`), with the question directions and rule-1 checks queued and k parallel workers.**
+- First test on the small model: repeat E7 at Q_min as a one-target batch run (k = 4) and compare UB − LB per question and the number of solves with the ORACLE run.
