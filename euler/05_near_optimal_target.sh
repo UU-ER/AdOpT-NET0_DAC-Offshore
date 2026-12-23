@@ -18,6 +18,11 @@
 # run with the same typical days (sacct -j <job id> --format=MaxRSS), plus 30 %.
 # The defaults below assume about 30 GB per model copy with 20 typical days: check this
 # with a pilot run of one target first (sbatch --array=0 ...).
+# Euler nodes have 128 CPUs, each array task is scheduled on its own. After the pilot,
+# prefer more workers to more threads (barrier gains little beyond 4-8 threads):
+#   sbatch --cpus-per-task=36 euler/05_near_optimal_target.sh 2009 20   # 8 workers
+#   sbatch --cpus-per-task=28 euler/05_near_optimal_target.sh 2009 20   # 6 workers, 4 tasks fit one node
+# if (1 + workers) x MaxRSS of the pilot per model copy fits the memory (sinfo -o "%n %c %m").
 #SBATCH --job-name=dac_near_optimal_target
 #SBATCH --array=0-3
 #SBATCH --time=24:00:00
