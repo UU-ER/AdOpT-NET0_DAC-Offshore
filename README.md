@@ -18,6 +18,66 @@ This is a python package to simulate and optimize multi energy systems. It can
 model conversion technologies and networks for any carrier and optimize the 
 design and operation of a multi energy system.
 
+## DAC offshore study
+
+This repository uses AdOpT-NET0 for a study of direct air capture (DAC) in the North Sea
+energy system: where DAC should be built (onshore, offshore next to CO₂ storage or wind),
+what it costs to reach a negative-emission target, and how robust the siting is to cost
+assumptions (offshore markup, pipeline and DAC cost). The study code is in
+[`dac_offshore/`](dac_offshore); global settings (scenarios, climate years, CO₂ and gas
+price, emission targets, threads, results folders) are in `dac_offshore/global_vars.py`.
+
+- Scenarios: `No_DAC` (baseline), `DAC`, `Onshore_DAC_only`, `Offshore_DAC_only`
+- Climate years: 1995, 2008, 2009
+- Negative-emission targets: 2, 4, 6, 8 Mt CO₂/yr
+- Time resolution: full year, or `--typical_days N` (same for a baseline and the runs that
+  use it)
+
+### Runs
+
+All scripts run from the repository folder, locally (`--run_on local`) or on Euler
+(`--run_on euler`, job scripts in [`euler/`](euler)). Every call creates a run
+`Run_<n>` in the results folder, listed in `runs.csv` with its settings and git commit
+([`dac_offshore/README.md`](dac_offshore/README.md)).
+
+| # | Run | Script | Euler job | Needs | Result |
+|---|---|---|---|---|---|
+| 0 | Input data | `main_dac_offshore_create_input_data.py` | – | clean data | `dac_offshore/input_data/` |
+| 1 | Baseline: cost-optimal system without DAC, its positive emissions are the limit of all DAC runs | `main_dac_offshore_run_baseline_emissions.py` | `01_baseline.sh` (one task per climate year) | 0 | `Run_<n>/baseline_emissions_cy<year>.json`, `Run_<n>/<year>/No_DAC/` |
+| 2 | Cost at emission targets: minimum cost per scenario, target and climate year | `main_dac_offshore_run_emission_target.py` | `03_emission_target.sh` (36 tasks) | 1 | `Run_<n>/<year>/<scenario>/` |
+| 3 | Near-optimal exploration around the baseline design (`--cap fixed`, ORACLE) | `main_dac_offshore_explore_near_optimal.py` | `04_near_optimal.sh` | 1, typical days | `.../DAC/near_optimal_eps<ε>_oracle/` |
+| 4 | Near-optimal exploration at a capture target, for re-pricing (`--cap target`, batch ORACLE) | `main_dac_offshore_explore_near_optimal.py` | `05_near_optimal_target.sh` (one task per target) | 1, typical days | `.../DAC/near_optimal_target<q>Mt_.../` |
+| – | Verification of the re-pricing on a 5-node model (local) | `main_dac_offshore_repricing_experiments.py`, `main_dac_offshore_repricing_analysis*.py` | – | – | `results/near_optimal_repricing/`, `Claude outputs/` |
+| – | Small test of run 3 (one node, local) | `main_dac_offshore_explore_near_optimal_test.py` | – | – | new run |
+
+The runs that need a baseline take the latest baseline run with the same time resolution,
+or the one given with `--baseline_run Run_<n>`. Run 4 can also explore a range of targets
+at once (`--cap rising`); one exploration per target gives much tighter bounds. Options of
+every script: `python <script> --help`.
+
+### On Euler
+
+```
+bash euler/00_setup.sh                                               # once, on a login node
+sbatch euler/01_baseline.sh 20                                       # 20 typical days
+sbatch --dependency=afterok:<job id> euler/03_emission_target.sh 20
+sbatch --dependency=afterok:<job id> euler/05_near_optimal_target.sh 2009 20
+```
+
+Run a pilot of a new job first (e.g. `sbatch --array=0 ...`) and check time and memory with
+`sacct -j <job id> --format=JobID,Elapsed,MaxRSS`. Results are written to
+`/cluster/scratch` (purged after two weeks). Recommended settings for the near-optimal
+runs (climate year, typical days, workers): [`dac_offshore/near_optimal/README.md`](dac_offshore/near_optimal/README.md).
+
+### Further reading
+
+- [`dac_offshore/README.md`](dac_offshore/README.md): run folders, baselines, typical days, small test
+- [`dac_offshore/near_optimal/README.md`](dac_offshore/near_optimal/README.md): near-optimal
+  exploration and re-pricing, settings, outputs, code structure
+- `offshore_markup_from_near_optimal_space.md`: the method (re-pricing the near-optimal space)
+- `Claude outputs/near_optimal_batch_report.md` (and `_explained.md`): verification on the
+  small model
+
 ## Installation
 You can use the standard utility for installing Python packages by executing the
 following in a shell:
