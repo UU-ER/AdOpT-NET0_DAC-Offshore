@@ -66,7 +66,7 @@ cd /cluster/home/jwiegner/AdOpT-NET0_DAC-Offshore
 echo "Target ${Q_MT} Mt/yr, climate year ${CLIMATE_YEAR}, ${TYPICAL_DAYS} typical days, ${WORKERS} workers, baseline run: ${BASELINE_RUN:-latest in runs.csv}, references: ${REFERENCES_ARG:-solved}"
 python main_dac_offshore_explore_near_optimal.py --run_on euler \
     --climate_year ${CLIMATE_YEAR} --typical_days ${TYPICAL_DAYS} \
-    --cap target --q_mt ${Q_MT} --epsilon_rule on \
+    --cap target --q_mt ${Q_MT} --epsilon_rule on --epsilon_min 0.05 \
     --method batch --workers ${WORKERS} --batch_size ${WORKERS} \
     --threads ${MAIN_THREADS} --worker_threads ${WORKER_THREADS} \
     --queue default --tolerance 0.05 --max_iterations 200 --no-rule1_checks \

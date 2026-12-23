@@ -211,11 +211,17 @@ def run_exploration_target(
         raise ValueError(f"No reference costs at q = {q} in {args.references_json}")
     c_ref = references_info["C_ref"]
     epsilon, gaps = caps.epsilon_at_target(c_ref, reference, args.epsilon_rule)
+    epsilon_min = getattr(args, "epsilon_min", 0.0) or 0.0
     if args.epsilon is not None:
         epsilon = args.epsilon
+    else:
+        # a floor keeps a meaningful region where the extreme designs are very close to
+        # the optimum (e.g. all onshore 0.03 % above it)
+        epsilon = max(epsilon, epsilon_min)
     cap = caps.FlatCostCap(c_ref, reference["C_star"], q, epsilon)
     setup.report(
-        f"epsilon = {epsilon} (rule {args.epsilon_rule}: gaps {gaps}), cap {cap.cap()}"
+        f"epsilon = {epsilon} (rule {args.epsilon_rule}: gaps {gaps}, floor "
+        f"{epsilon_min}), cap {cap.cap()}"
     )
 
     # The workers build their models while this process solves the optimum, the bounds and
@@ -254,6 +260,7 @@ def run_exploration_target(
             "cap": cap.to_dict(),
             "references": references_info,
             "epsilon_rule": args.epsilon_rule,
+            "epsilon_min": epsilon_min,
             "epsilon_gaps": gaps,
             "a_on": a_on,
             "a_off": a_off,

@@ -196,6 +196,12 @@ def add_arguments(parser, typical_days=1, extreme_periods=True):
         help="target: epsilon from the all-onshore design only, or also from d_offmax",
     )
     parser.add_argument(
+        "--epsilon_min",
+        type=float,
+        default=0.0,
+        help="target: lower bound of epsilon from --epsilon_rule (not of --epsilon)",
+    )
+    parser.add_argument(
         "--references_json",
         type=str,
         default=None,
