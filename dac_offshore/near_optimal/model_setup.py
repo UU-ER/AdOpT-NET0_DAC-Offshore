@@ -6,6 +6,7 @@ the model hub and the reference costs of the cost caps (spec section 13, step 1)
 
 import json
 import logging
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -336,4 +337,63 @@ def reference_info(hub, pos_limit, targets, climate_year, baseline_root, path=No
         "C_ref": c_ref,
         "penalty_ref": penalty,
         "references": reference_costs(hub, pos_limit, targets, climate_year),
+    }
+
+
+def references_from_runs(run_folder, climate_year):
+    """
+    Reference costs from finished baseline and emission-target runs (one run folder with
+    <climate year>/<scenario>/Summary.xlsx, e.g. the runs of 2026-11), in the format of
+    reference_info: C_ref from the No_DAC baseline, and per target C* (DAC), C_on
+    (Onshore_DAC_only) and C_offonly (Offshore_DAC_only). S_off,max and C_offmax are not
+    known (None); they are only needed for --epsilon_rule on_offmax.
+
+    :param run_folder: folder of the runs
+    :param climate_year: climate year
+    :return: dict with C_ref, penalty_ref and references (one dict per target)
+    """
+    folder = Path(run_folder) / str(climate_year)
+
+    def summary(scenario):
+        return pd.read_excel(folder / scenario / "Summary.xlsx")
+
+    def penalty(row):
+        # Summary.xlsx has the name of the objective, not its value: penalty not known
+        value = row.get("objective")
+        if isinstance(value, (int, float)):
+            return float(value - row["total_npv"])
+        return None
+
+    baseline = summary(BASELINE_SCENARIO[0])
+    baseline = baseline[baseline["case"].astype(str).str.contains("_baseline_")].iloc[
+        -1
+    ]
+    by_target = {}
+    for scenario, key in (
+        ("DAC", "C_star"),
+        ("Onshore_DAC_only", "C_on"),
+        ("Offshore_DAC_only", "C_offonly"),
+    ):
+        for _, row in summary(scenario).iterrows():
+            match = re.search(r"neg_E_(\d+(?:\.\d+)?)Mt", str(row["case"]))
+            if match is None:
+                continue
+            q = float(match.group(1)) * 1e6
+            reference = by_target.setdefault(q, {"Q": q})
+            reference[key] = float(row["total_npv"])
+            reference[f"penalty_{key}"] = penalty(row)
+            reference[f"solver_status_{key}"] = str(row["solver_status"])
+    references = []
+    for q in sorted(by_target):
+        reference = by_target[q]
+        if not {"C_star", "C_on"} <= set(reference):
+            raise ValueError(f"No C* or C_on at {q} t/yr in {folder}")
+        reference.setdefault("C_offonly", None)
+        reference.update(S_off_max=None, C_offmax=None)
+        references.append(reference)
+    return {
+        "C_ref": float(baseline["total_npv"]),
+        "penalty_ref": penalty(baseline),
+        "source": str(folder),
+        "references": references,
     }

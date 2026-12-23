@@ -15,10 +15,14 @@
 # Run_<n>/<climate year>/DAC/near_optimal_target<q>Mt_eps<epsilon>_batch_tol<tol>.
 #
 # Targets: TARGETS_MT below (one array task each, --array=0-<number of targets - 1>).
-# Processes: 1 main process (MAIN_THREADS gurobi threads) and WORKERS worker processes
-# (WORKER_THREADS each), each with its own copy of the model. WORKERS follows from
-# --cpus-per-task: (cpus - MAIN_THREADS) / WORKER_THREADS, e.g. 20 cpus -> 4 workers,
-# 36 cpus -> 8 workers. Memory: about (1 + WORKERS) x the memory of one emission-target
+# Processes: 1 main process and WORKERS worker processes (WORKER_THREADS gurobi threads
+# each), each with its own copy of the model. WORKERS follows from --cpus-per-task:
+# (cpus - 4) / WORKER_THREADS, e.g. 20 cpus -> 4 workers, 36 cpus -> 8 workers. The main
+# process solves alone before the batches (optimum, bounds) and gets all cpus; during the
+# batches it only waits for the workers.
+# Reference costs: read from dac_offshore/emission_data/references_cy<year>_<baseline
+# run>.json if it exists (main_dac_offshore_references_from_runs.py), otherwise solved.
+# Memory: about (1 + WORKERS) x the memory of one emission-target
 # run with the same typical days (sacct -j <job id> --format=MaxRSS), plus 30 %.
 # The defaults below assume about 30 GB per model copy with 20 typical days: check this
 # with a pilot run of one target first (sbatch --array=0 ...).
@@ -39,12 +43,17 @@
 CLIMATE_YEAR=${1:-2009}
 TYPICAL_DAYS=${2:-20}
 TARGETS_MT=(2 4 6 8)  # NEGATIVE_EMMISSIONS_MT in dac_offshore/global_vars.py
-MAIN_THREADS=4
 WORKER_THREADS=4
-WORKERS=$(( (SLURM_CPUS_PER_TASK - MAIN_THREADS) / WORKER_THREADS ))
+WORKERS=$(( (SLURM_CPUS_PER_TASK - 4) / WORKER_THREADS ))
+MAIN_THREADS=${SLURM_CPUS_PER_TASK}
 Q_MT=${TARGETS_MT[$SLURM_ARRAY_TASK_ID]}
 BASELINE_RUN=${3:-}  # empty: the latest matching baseline run in runs.csv
 BASELINE_ARG=${BASELINE_RUN:+--baseline_run ${BASELINE_RUN}}
+REFERENCES=dac_offshore/emission_data/references_cy${CLIMATE_YEAR}_${BASELINE_RUN}.json
+REFERENCES_ARG=""
+if [ -n "${BASELINE_RUN}" ] && [ -f "${REFERENCES}" ]; then
+    REFERENCES_ARG="--references_json ${REFERENCES}"
+fi
 
 module load stack/2024-06
 module load gcc/12.2.0
@@ -54,11 +63,11 @@ module load gurobi/13.0.0
 source /cluster/home/jwiegner/AdOpT-NET0_DAC-Offshore/.venv/bin/activate
 cd /cluster/home/jwiegner/AdOpT-NET0_DAC-Offshore
 
-echo "Target ${Q_MT} Mt/yr, climate year ${CLIMATE_YEAR}, ${TYPICAL_DAYS} typical days, ${WORKERS} workers, baseline run: ${BASELINE_RUN:-latest in runs.csv}"
+echo "Target ${Q_MT} Mt/yr, climate year ${CLIMATE_YEAR}, ${TYPICAL_DAYS} typical days, ${WORKERS} workers, baseline run: ${BASELINE_RUN:-latest in runs.csv}, references: ${REFERENCES_ARG:-solved}"
 python main_dac_offshore_explore_near_optimal.py --run_on euler \
     --climate_year ${CLIMATE_YEAR} --typical_days ${TYPICAL_DAYS} \
     --cap target --q_mt ${Q_MT} --epsilon_rule on \
     --method batch --workers ${WORKERS} --batch_size ${WORKERS} \
     --threads ${MAIN_THREADS} --worker_threads ${WORKER_THREADS} \
-    --queue default --tolerance 0.05 --max_iterations 200 \
-    --solver_options '{"Crossover": -1}' ${BASELINE_ARG}
+    --queue default --tolerance 0.05 --max_iterations 200 --no-rule1_checks \
+    --solver_options '{"Crossover": -1}' ${BASELINE_ARG} ${REFERENCES_ARG}

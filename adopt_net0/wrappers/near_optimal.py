@@ -274,6 +274,20 @@ class NearOptimalExplorer:
             f"Model passed to gurobi_persistent in {round(time.time() - start)} s"
         )
 
+    def set_optimum(self, cost_optimum, y):
+        """
+        Sets the optimum (e.g. solved by the explorer on a model that was not solved
+        before): the first record and the optimum saved with the approximation
+
+        :param float cost_optimum: optimal var_npv
+        :param y: exploration variables at the optimum (unscaled)
+        """
+        self.cost_optimum = float(cost_optimum)
+        self.y_optimum = np.asarray(y, dtype=float)
+        self.records[0] = self.y_optimum
+        if self.save_path is not None:
+            self.save()
+
     # ----------------------------------------------------------------- region
     def set_cost_cap(self, active: bool):
         """
@@ -317,23 +331,33 @@ class NearOptimalExplorer:
             self.block.del_component(constraint)
 
     # ---------------------------------------------------------------- scaling
-    def compute_bounds(self):
+    def compute_bounds(self, lower=None, upper=None):
         """
         Computes the range of each exploration variable in the near-optimal region (min
         and max of each variable) and sets the scaling
 
+        Known bounds are not solved: lower / upper give a value per exploration variable
+        (name -> value). A known bound must contain the region (e.g. 0 for a nonnegative
+        variable, the cost cap for the cost); if it is not tight, the box is only larger.
+
+        :param dict lower: name -> known lower bound
+        :param dict upper: name -> known upper bound
         :return: lo, hi (unscaled)
         """
+        lower, upper = lower or {}, upper or {}
         b = self.block
         lo = np.zeros(self.n_explore)
         hi = np.zeros(self.n_explore)
         for i, name in enumerate(self.names):
-            y = self._solve(b.var_explore[i], pyo.minimize, kind="bound_min")
-            lo[i] = y[i]
-            print(f"Near-optimal range: min {name} = {lo[i]}")
-            y = self._solve(b.var_explore[i], pyo.maximize, kind="bound_max")
-            hi[i] = y[i]
-            print(f"Near-optimal range: max {name} = {hi[i]}")
+            if name in lower:
+                lo[i] = lower[name]
+            else:
+                lo[i] = self._solve(b.var_explore[i], pyo.minimize, kind="bound_min")[i]
+            if name in upper:
+                hi[i] = upper[name]
+            else:
+                hi[i] = self._solve(b.var_explore[i], pyo.maximize, kind="bound_max")[i]
+            print(f"Near-optimal range: {name} in [{lo[i]}, {hi[i]}]")
         self.set_bounds(lo, hi)
         return lo, hi
 

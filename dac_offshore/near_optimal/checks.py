@@ -16,14 +16,14 @@ from . import costs
 
 log = logging.getLogger(__name__)
 
-# (name, expression, sense); C_min is the cheapest design at the target
+# (name, expression, sense); C_min is the cheapest design at the target. The cost
+# decreases pi < 1 and kappa < 1 are not checked: their extreme design (all pipelines or all
+# DAC at the size limit, idle) is never in a near-optimal region, rule 3 decides instead
 RULE1_DIRECTIONS = [
     ("C_min", ev.model_level("var_npv"), pyo.minimize),
     ("S_off_min", costs.S_OFF, pyo.minimize),  # xi > 1
     ("S_off_max", costs.S_OFF, pyo.maximize),  # xi < 1
     ("K_pipe_min", costs.K_PIPE, pyo.minimize),  # pi > 1
-    ("K_pipe_max", costs.K_PIPE, pyo.maximize),  # pi < 1
-    ("K_DAC_max", costs.K_DAC, pyo.maximize),  # kappa < 1
 ]
 
 

@@ -56,6 +56,14 @@ model code, if the Euler input data had the wind fixes.
 
 ## Next steps
 
+**Fast start of the near-optimal job (2026-12-23):** with an old baseline run as third argument
+of `euler/05_near_optimal_target.sh`, the reference costs come from
+`dac_offshore/emission_data/references_cy<year>_2040_1_M1_Extreme_20.json` (written by
+`main_dac_offshore_references_from_runs.py` from the old Summary files), the optimum is the first
+explorer solve, only the 4 maxima of the bounds are solved and the rule 1 checks are off: 5
+serial solves before the batches instead of 34, with all cpus. Note: with the rule `on`, ε is
+small for some targets (2009, 2 Mt: all-onshore gap 0.7 % of ΔC*, ε = 0.011; 2008, 2 Mt: 0.03 %).
+
 The 20-typical-day runs (baseline and emission targets) are rerun with the current code
 in the new run structure (`runs.csv`); the near-optimal jobs then find the baseline there.
 Full resolution, 10 and 40 typical days are not rerun.

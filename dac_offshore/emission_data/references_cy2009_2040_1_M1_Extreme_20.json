@@ -1,0 +1,63 @@
+{
+  "C_ref": 72653107057.58167,
+  "penalty_ref": null,
+  "source": "A:\\ResearchData\\DAC offshore\\runs\\20261127-results\\results\\2040_1_M1_Extreme_20\\2009",
+  "references": [
+    {
+      "Q": 2000000.0,
+      "C_star": 74864642838.48952,
+      "penalty_C_star": null,
+      "solver_status_C_star": "optimal",
+      "C_on": 74880368124.75078,
+      "penalty_C_on": null,
+      "solver_status_C_on": "optimal",
+      "C_offonly": 74899860200.3486,
+      "penalty_C_offonly": null,
+      "solver_status_C_offonly": "optimal",
+      "S_off_max": null,
+      "C_offmax": null
+    },
+    {
+      "Q": 4000000.0,
+      "C_star": 77105977502.73964,
+      "penalty_C_star": null,
+      "solver_status_C_star": "optimal",
+      "C_on": 77135092650.42578,
+      "penalty_C_on": null,
+      "solver_status_C_on": "optimal",
+      "C_offonly": 77211874872.73206,
+      "penalty_C_offonly": null,
+      "solver_status_C_offonly": "optimal",
+      "S_off_max": null,
+      "C_offmax": null
+    },
+    {
+      "Q": 6000000.0,
+      "C_star": 79389383154.62314,
+      "penalty_C_star": null,
+      "solver_status_C_star": "optimal",
+      "C_on": 79543316888.93866,
+      "penalty_C_on": null,
+      "solver_status_C_on": "optimal",
+      "C_offonly": 79550000029.39856,
+      "penalty_C_offonly": null,
+      "solver_status_C_offonly": "optimal",
+      "S_off_max": null,
+      "C_offmax": null
+    },
+    {
+      "Q": 8000000.0,
+      "C_star": 81715460078.42711,
+      "penalty_C_star": null,
+      "solver_status_C_star": "optimal",
+      "C_on": 81964790535.40186,
+      "penalty_C_on": null,
+      "solver_status_C_on": "optimal",
+      "C_offonly": 81909182536.26335,
+      "penalty_C_offonly": null,
+      "solver_status_C_offonly": "optimal",
+      "S_off_max": null,
+      "C_offmax": null
+    }
+  ]
+}

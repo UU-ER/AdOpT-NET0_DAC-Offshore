@@ -218,8 +218,8 @@ def run_exploration_target(
         f"epsilon = {epsilon} (rule {args.epsilon_rule}: gaps {gaps}), cap {cap.cap()}"
     )
 
-    # The workers build their models while this process solves the start point, the
-    # bounds and the rule 1 checks
+    # The workers build their models while this process solves the optimum, the bounds and
+    # the rule 1 checks
     workers = args.workers if args.method == "batch" else 1
     pool = None
     if workers > 1:
@@ -239,13 +239,9 @@ def run_exploration_target(
 
     try:
         start_total = time.time()
-        # Start point: optimum at q (Q >= q stays in the model)
-        setup.solve_at_target(
-            hub,
-            pos_limit,
-            q,
-            f"{setup.SCENARIO}_start_q{q / 1e6:.3f}Mt_cy{climate_year}",
-        )
+        # Region at q: positive emission limit and Q >= q. The optimum is the first solve
+        # of the explorer, not a separate solve of the model hub
+        setup.set_emission_constraints(costs.model_of(hub), pos_limit, q)
         hub.model.pop("scaled", None)
 
         save_path = _save_path(
@@ -281,10 +277,20 @@ def run_exploration_target(
             info=info,
             solver_options=_solver_options(args),
             validate_cuts=args.method == "oracle" and args.validate_cuts,
+            cost_optimum=reference["C_star"],
         )
 
         start = time.time()
-        explorer.compute_bounds()
+        optimum, y_optimum = explorer.optimize(
+            explorer.model.var_npv, pyo.minimize, kind="optimum", record=False
+        )
+        explorer.set_optimum(optimum, y_optimum)
+        # Known bounds: the cost lies between the optimum and the cap, the other axes
+        # (capacities, pipeline cost, curtailment) are nonnegative; only their maxima are
+        # solved
+        lower = {name: 0.0 for name in exploration_variables if name != COST_VARIABLE}
+        lower[COST_VARIABLE] = optimum
+        explorer.compute_bounds(lower=lower, upper={COST_VARIABLE: cap.cap()})
         if args.rule1_checks:
             explorer.info["rule1"] = rule1_checks(explorer, hub, [q], fix_target=False)
         explorer.info["setup_time_s"] = time.time() - start
