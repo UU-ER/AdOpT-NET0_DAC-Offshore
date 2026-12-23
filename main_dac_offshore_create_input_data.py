@@ -1,8 +1,15 @@
 """
-
+Input data of all scenarios and climate years from the clean data
+(dac_offshore.create_input_data): technology and network data, CO2 pipeline costs and
+CO2 pressures, written to dac_offshore/input_data.
 """
 
 from dac_offshore.create_input_data import InputDataCreator
 
-input_data_creator = InputDataCreator()
-input_data_creator.create_input_data()
+
+def main():
+    InputDataCreator().create_input_data()
+
+
+if __name__ == "__main__":
+    main()

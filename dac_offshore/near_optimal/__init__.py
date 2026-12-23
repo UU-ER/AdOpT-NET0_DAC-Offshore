@@ -18,4 +18,11 @@ Modules, from the model to the results:
 - exploration: the three explorations (fixed, rising, target) used by
   main_dac_offshore_explore_near_optimal.py
 - repricing: re-pricing of a saved exploration (no model needed)
+
+Verification on a small model (main_dac_offshore_repricing_experiments.py and
+main_dac_offshore_repricing_analysis*.py):
+
+- small_model: the 5-node test model, ground-truth runs, rule 2 check, bisection
+- analysis: comparison of re-priced questions with the ground truth
+- plots: lower edge, offshore capacity against xi, DAC cost scan
 """
