@@ -33,6 +33,8 @@ at the same commit. A Gurobi licence is needed; batch ORACLE starts one Gurobi p
 ## Running on Euler
 
 ```
+source .venv/bin/activate
+python main_dac_offshore_create_input_data.py                   # once, and after changes to the clean data
 sbatch euler/01_baseline.sh 20                                  # No_DAC baseline, 20 typical days
 sbatch --dependency=afterok:<job id> euler/05_near_optimal_target.sh 2009 20
 ```

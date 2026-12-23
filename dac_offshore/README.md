@@ -60,7 +60,9 @@ full-resolution baseline.
 
 ## Euler
 
-Set up (or update) the environment once, on a login node: `bash euler/00_setup.sh`. Job
+Set up (or update) the environment once, on a login node: `bash euler/00_setup.sh`. Then
+create the input data (`dac_offshore/input_data`, not in git) once, and again after every
+change to the clean data: `python main_dac_offshore_create_input_data.py`. Job
 scripts in `euler/` (see the comments at the top of each), e.g.:
 
 ```

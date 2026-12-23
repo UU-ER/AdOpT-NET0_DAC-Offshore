@@ -63,6 +63,7 @@ run 3, gives much tighter bounds).
 
 ```
 bash euler/00_setup.sh                                               # once, on a login node
+source .venv/bin/activate && python main_dac_offshore_create_input_data.py   # once, and after changes to the clean data
 sbatch euler/01_baseline.sh 20                                       # 20 typical days
 sbatch --dependency=afterok:<job id> euler/03_emission_target.sh 20
 sbatch --dependency=afterok:<job id> euler/05_near_optimal_target.sh 2009 20
